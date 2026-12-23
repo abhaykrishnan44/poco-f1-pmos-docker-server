@@ -1,0 +1,6 @@
+::sysinit:/etc/poco/boot
+::respawn:/usr/bin/poco_display
+::respawn:/usr/bin/dockerd --storage-driver=overlay2 --log-opt max-size=1m --log-opt max-file=2
+::respawn:/usr/sbin/sshd -D -e -f /etc/ssh/sshd_config.poco-usb
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r

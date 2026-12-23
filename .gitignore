@@ -1,0 +1,15 @@
+/local/
+/build/
+*.img
+*.img.gz
+*.ext4
+*.ext4.gz
+*.apk
+*.jks
+*.pem
+*.key
+id_ed25519*
+authorized_keys
+transcript.md
+.DS_Store
+__pycache__/

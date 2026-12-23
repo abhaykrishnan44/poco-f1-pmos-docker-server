@@ -1,0 +1,86 @@
+#!/bin/sh
+export PATH=/bin
+mkdir -p /dev /proc /sys /sd /newroot
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mdev -s
+expected=2a67f16029a83aba7a629914fc1ed6adc0d8cb06f688828fe46b85942aa596c7
+bootdev=
+for entry in /sys/class/block/*/uevent; do
+    if grep -q '^PARTNAME=boot$' "$entry"; then
+        bootdev="/dev/$(sed -n 's/^DEVNAME=//p' "$entry")"; break
+    fi
+done
+# The embedded backup allows Android recovery even when the SD card is absent.
+# Only replace a boot image bearing this selector's tag and kernel fingerprint.
+return_android() {
+    [ -b "$bootdev" ] || return 1
+    actual=$(sha256sum "$bootdev" | awk '{print $1}')
+    if [ "$actual" = "$expected" ]; then sync; reboot -f; return 1; fi
+    dd if="$bootdev" bs=4096 count=1 2>/dev/null | tr '\000' '\n' | grep -q 'poco_ncm_selector=1' || return 1
+    kernel=$(dd if="$bootdev" bs=4096 skip=1 count=256 2>/dev/null | sha256sum | awk '{print $1}')
+    [ "$kernel" = b31aa575bf377a57aecd36d82914373bfb733d17fa80b2e73b3145cc6408d701 ] || return 1
+    gzip -dc /android.img.gz > /android.img || return 1
+    [ "$(wc -c < /android.img | tr -d ' ')" = 67108864 ] &&
+    [ "$(sha256sum /android.img | awk '{print $1}')" = "$expected" ] || return 1
+    dd if=/android.img of="$bootdev" bs=1048576 conv=fsync && sync &&
+    [ "$(sha256sum "$bootdev" | awk '{print $1}')" = "$expected" ] || return 1
+    reboot -f
+}
+/bin/boot-menu
+choice=$?
+if [ "$choice" = 10 ]; then
+    return_android
+    echo "Android restore refused or failed. Use fastboot recovery." > /dev/kmsg
+    sleep 15
+    reboot -f
+fi
+for attempt in $(seq 1 40); do
+    [ -b /dev/mmcblk0p2 ] && break
+    mdev -s
+    sleep 1
+done
+# Read-only until the user chooses Alpine.
+mount -t exfat -o ro,noatime /dev/mmcblk0p2 /sd || {
+    echo "SD unavailable; restoring Android." > /dev/kmsg
+    return_android
+    sleep 15
+    reboot -f
+    while true; do sleep 30; done
+}
+if mount -o remount,rw,noatime /sd &&
+   mount -t ext4 -o loop,rw,noatime /sd/poco-f1-alpine/rootfs.ext4 /newroot; then
+    mkdir -p /newroot/dev /newroot/proc /newroot/sys /newroot/mnt/poco-sd
+    # USB NCM test. No default gateway or DNS is advertised.
+    if mount -t configfs configfs /sys/kernel/config; then
+        G=/sys/kernel/config/usb_gadget/poco
+        mkdir -p "$G"
+        echo 0x1d6b > "$G/idVendor"
+        echo 0x0104 > "$G/idProduct"
+        mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409"
+        echo poco-f1-alpine > "$G/strings/0x409/serialnumber"
+        echo POCO > "$G/strings/0x409/manufacturer"
+        echo 'POCO Alpine USB' > "$G/strings/0x409/product"
+        echo NCM > "$G/configs/c.1/strings/0x409/configuration"
+        mkdir "$G/functions/ncm.usb0"
+        echo 02:42:ac:11:00:02 > "$G/functions/ncm.usb0/dev_addr"
+        echo 02:42:ac:11:00:01 > "$G/functions/ncm.usb0/host_addr"
+        ln -s "$G/functions/ncm.usb0" "$G/configs/c.1/ncm.usb0"
+        UDC=$(ls /sys/class/udc | head -n 1)
+        if [ -n "$UDC" ] && echo "$UDC" > "$G/UDC"; then
+            sleep 2
+            ip address replace 10.42.0.2/24 dev usb0
+            ip link set usb0 up
+            /bin/usb-dhcp --no-daemon --conf-file=/dev/null --port=0 --interface=usb0 --bind-interfaces --user=root --no-ping --dhcp-authoritative --dhcp-range=10.42.0.1,10.42.0.1,255.255.255.0,10m --dhcp-option=3 --dhcp-option=6 --dhcp-leasefile=/dev/poco-usb.leases --log-facility=/dev/poco-usb-dhcp.log >/dev/null 2>&1 &
+            /bin/usb-relay >/dev/null 2>&1 &
+        fi
+    fi
+    mount -o move /sd /newroot/mnt/poco-sd
+    mount -o move /dev /newroot/dev
+    mount -o move /proc /newroot/proc
+    mount -o move /sys /newroot/sys
+    exec switch_root /newroot /sbin/init
+fi
+echo "Alpine mount failed; attempting Android recovery." > /dev/kmsg
+return_android
+while true; do sleep 30; done

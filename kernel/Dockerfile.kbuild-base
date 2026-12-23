@@ -1,0 +1,19 @@
+FROM ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential bc bison flex libssl-dev libelf-dev \
+    clang-12 lld-12 llvm-12 gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+    device-tree-compiler python3 python-is-python3 cpio gzip xz-utils lz4 \
+    kmod git ca-certificates curl wget rsync \
+    && ln -sf /usr/bin/clang-12 /usr/bin/clang \
+    && ln -sf /usr/bin/clang++-12 /usr/bin/clang++ \
+    && ln -sf /usr/bin/ld.lld-12 /usr/bin/ld.lld \
+    && ln -sf /usr/bin/llvm-ar-12 /usr/bin/llvm-ar \
+    && ln -sf /usr/bin/llvm-nm-12 /usr/bin/llvm-nm \
+    && ln -sf /usr/bin/llvm-objcopy-12 /usr/bin/llvm-objcopy \
+    && ln -sf /usr/bin/llvm-objdump-12 /usr/bin/llvm-objdump \
+    && ln -sf /usr/bin/llvm-readelf-12 /usr/bin/llvm-readelf \
+    && ln -sf /usr/bin/llvm-strip-12 /usr/bin/llvm-strip \
+    && ln -sf /usr/bin/llvm-size-12 /usr/bin/llvm-size \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src

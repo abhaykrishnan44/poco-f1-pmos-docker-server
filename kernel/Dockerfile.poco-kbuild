@@ -1,0 +1,5 @@
+FROM poco-alpine-kbuild
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi && \
+    rm -rf /var/lib/apt/lists/*

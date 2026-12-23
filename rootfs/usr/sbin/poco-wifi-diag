@@ -1,0 +1,19 @@
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+echo 'NETWORK'
+ip -brief link 2>/dev/null || ip link
+command -v iw >/dev/null && iw dev
+echo 'ICNSS'
+ls -l /sys/bus/platform/devices/18800000.qcom,icnss/driver 2>&1
+cat /sys/kernel/debug/icnss/stats 2>/dev/null | head -42
+echo 'REMOTE PROCESSORS'
+for state in /sys/bus/msm_subsys/devices/*/state /sys/class/remoteproc/*/state; do
+    [ -r "$state" ] && echo "$state: $(cat "$state")"
+done
+echo 'SERVICES'
+ps | grep -E '[c]nss|[q]rtr|[p]d-mapper|[r]mt_storage|[w]pa_supplicant'
+echo 'FIRMWARE'
+cat /sys/module/firmware_class/parameters/path 2>/dev/null
+mount | grep -E 'vendor|firmware|persist'
+echo 'KERNEL'
+dmesg | grep -iE 'icnss|cnss|wlan|qmi.*(fail|error)|subsys.*(fail|error)|firmware.*fail' | tail -100

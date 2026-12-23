@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+expected=2a67f16029a83aba7a629914fc1ed6adc0d8cb06f688828fe46b85942aa596c7
+bootdev=
+for entry in /sys/class/block/*/uevent; do
+    if grep -q '^PARTNAME=boot$' "$entry"; then
+        bootdev="/dev/$(sed -n 's/^DEVNAME=//p' "$entry")"
+        break
+    fi
+done
+[ -b "$bootdev" ] || { echo "Boot partition not found"; exit 1; }
+actual=$(sha256sum "$bootdev" | awk '{print $1}')
+if [ "$actual" != "$expected" ]; then
+    base=/mnt/poco-sd/poco-f1-alpine
+    [ -f "$base/persistent-boot-sha256" ] && [ -f "$base/android_boot.img" ] ||
+        { echo "Recovery files missing"; exit 1; }
+    target=$(cat "$base/persistent-boot-sha256")
+    [ "${#target}" = 64 ] && [ "$actual" = "$target" ] &&
+    [ "$(wc -c < "$base/android_boot.img" | tr -d ' ')" = 67108864 ] &&
+    [ "$(sha256sum "$base/android_boot.img" | awk '{print $1}')" = "$expected" ] ||
+        { echo "Boot or recovery checksum mismatch"; exit 1; }
+    dd if="$base/android_boot.img" of="$bootdev" bs=1048576 conv=fsync
+    sync
+    [ "$(sha256sum "$bootdev" | awk '{print $1}')" = "$expected" ] ||
+        { echo "Restore verification failed. Use fastboot recovery."; exit 1; }
+fi
+sync
+exec /sbin/reboot

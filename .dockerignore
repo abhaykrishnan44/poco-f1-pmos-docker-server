@@ -1,0 +1,9 @@
+.git
+build
+local/*
+kernel
+selector
+docs
+scripts
+*.md
+!local/authorized_keys

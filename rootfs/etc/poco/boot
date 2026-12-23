@@ -1,0 +1,44 @@
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+hostname poco-f1-linux
+mkdir -p /dev/pts /dev/shm /dev/mqueue /run /tmp /sys/fs/cgroup /var/lib/poco /var/lib/docker
+# Keep transient logs in RAM. Docker data and user settings remain persistent.
+mkdir -p /var/log /var/tmp
+mount -t tmpfs -o mode=0755,size=32m tmpfs /var/log 2>/dev/null || true
+mount -t tmpfs -o mode=1777,size=64m tmpfs /var/tmp 2>/dev/null || true
+
+mount -t devpts devpts /dev/pts 2>/dev/null || true
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm 2>/dev/null || true
+mount -t mqueue mqueue /dev/mqueue 2>/dev/null || true
+mount -t tmpfs -o mode=0755 tmpfs /run 2>/dev/null || true
+mount -t tmpfs -o mode=1777 tmpfs /tmp 2>/dev/null || true
+mount -t tmpfs -o mode=0755 cgroup /sys/fs/cgroup 2>/dev/null || true
+mkdir -p /dev/disk/by-partlabel /firmware/modem /persist /vendor /lib/firmware
+for entry in /sys/class/block/*/uevent; do
+    [ -r "$entry" ] || continue
+    dev=$(sed -n 's/^DEVNAME=//p' "$entry")
+    part=$(sed -n 's/^PARTNAME=//p' "$entry")
+    [ -n "$dev" ] && [ -n "$part" ] && [ -b "/dev/$dev" ] || continue
+    ln -sf "/dev/$dev" "/dev/disk/by-partlabel/$part"
+done
+# Never write Android firmware or persistent calibration data.
+[ ! -b /dev/disk/by-partlabel/vendor ] || mount -t ext4 -o ro,noload /dev/disk/by-partlabel/vendor /vendor 2>/dev/null || true
+[ ! -b /dev/disk/by-partlabel/persist ] || mount -t ext4 -o ro,noload /dev/disk/by-partlabel/persist /persist 2>/dev/null || true
+[ ! -b /dev/disk/by-partlabel/modem ] || mount -t vfat -o ro /dev/disk/by-partlabel/modem /firmware/modem 2>/dev/null || true
+for f in /vendor/firmware/* /firmware/modem/image/*; do
+    [ -e "$f" ] || continue
+    ln -sf "$f" "/lib/firmware/${f##*/}" 2>/dev/null || true
+done
+for controller in cpu cpuacct cpuset memory devices freezer blkio pids perf_event net_cls net_prio; do
+    if grep -q "^$controller[[:space:]]" /proc/cgroups; then
+        mkdir -p "/sys/fs/cgroup/$controller"
+        mount -t cgroup -o "$controller" cgroup "/sys/fs/cgroup/$controller" 2>/dev/null || true
+    fi
+done
+echo 1 > /proc/sys/net/ipv4/ip_forward
+ip link set lo up
+if ip link show usb0 >/dev/null 2>&1; then
+    ip address replace 10.42.0.2/24 dev usb0
+    ip link set usb0 up
+fi
+ssh-keygen -A

@@ -1,0 +1,29 @@
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+case "${SSH_ORIGINAL_COMMAND:-status}" in
+    status)
+        uname -a
+        ip address show usb0
+        docker version --format 'Docker server {{.Server.Version}}' 2>/dev/null || echo 'Docker unavailable'
+        ;;
+    wifi-diag)
+        exec /usr/sbin/poco-wifi-diag
+        ;;
+    docker-ps)
+        exec docker ps -a
+        ;;
+    docker-info)
+        exec docker info
+        ;;
+    reboot)
+        sync
+        exec /sbin/reboot
+        ;;
+    reboot-android)
+        exec /usr/sbin/poco-reboot-android
+        ;;
+    *)
+        echo 'Allowed commands: status, wifi-diag, docker-ps, docker-info, reboot, reboot-android' >&2
+        exit 1
+        ;;
+esac
