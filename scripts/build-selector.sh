@@ -6,7 +6,7 @@ original=$(cd "$(dirname "$original")" && pwd)/$(basename "$original")
 expected=2a67f16029a83aba7a629914fc1ed6adc0d8cb06f688828fe46b85942aa596c7
 [ "$(wc -c < "$original" | tr -d ' ')" = 67108864 ]
 [ "$(shasum -a 256 "$original" | awk '{print $1}')" = "$expected" ]
-[ "$(shasum -a 256 kernel/Image.gz | awk '{print $1}')" = 10f5d3d5f6480672364e1db350bd67e916296fa9df3b67d973b4e4735660848b ]
+[ "$(shasum -a 256 kernel/Image.gz | awk '{print $1}')" = 410ba18fe414e31773e3d1ecff25105a2eaa194d295da79830078f07d794a0be ]
 mkdir -p local
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"; [ -z "${cid:-}" ] || docker rm "$cid" >/dev/null' EXIT

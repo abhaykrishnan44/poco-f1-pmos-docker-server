@@ -36,9 +36,18 @@ for controller in cpu cpuacct cpuset memory devices freezer blkio pids perf_even
     fi
 done
 echo 1 > /proc/sys/net/ipv4/ip_forward
+for gov in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+    [ -w "$gov" ] && grep -qw schedutil "${gov%/*}/scaling_available_governors" 2>/dev/null && echo schedutil > "$gov" || true
+done
+for gest in /sys/bus/i2c/drivers/NVT-ts/*/gesture_enable; do
+    [ -w "$gest" ] && echo 1 > "$gest" || true
+done
 ip link set lo up
 if ip link show usb0 >/dev/null 2>&1; then
     ip address replace 10.42.0.2/24 dev usb0
     ip link set usb0 up
 fi
 ssh-keygen -A
+if [ -x /usr/sbin/poco-wifi-start ]; then
+    /usr/sbin/poco-wifi-start </dev/null >/dev/null 2>&1 &
+fi

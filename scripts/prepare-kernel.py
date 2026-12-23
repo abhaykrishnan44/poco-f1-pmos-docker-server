@@ -35,3 +35,15 @@ if "#define CREATE_TRACE_POINTS" not in s:
 f = p / "drivers/input/touchscreen/focaltech_touch/focaltech_config.h"
 f.write_text(f.read_text().replace("#define FTS_TEST_EN                             1",
                                   "#define FTS_TEST_EN                             0"))
+# Fix NGK infinite deferred_probe_work_func loop (pins a big core at 100% when
+# audio devices stay deferred waiting for ADSP).
+f = p / "drivers/base/dd.c"
+s = f.read_text()
+bad = (
+    "\t/* Keep going if probe deferral is needed after late_initcall */\n"
+    "\tif (driver_deferred_probe_enable &&\n"
+    "\t\t!list_empty(&deferred_probe_pending_list))\n"
+    "\t\tdriver_deferred_probe_trigger();\n"
+)
+if bad in s:
+    f.write_text(s.replace(bad, ""))

@@ -19,7 +19,7 @@ return_android() {
     if [ "$actual" = "$expected" ]; then sync; reboot -f; return 1; fi
     dd if="$bootdev" bs=4096 count=1 2>/dev/null | tr '\000' '\n' | grep -q 'poco_ncm_selector=1' || return 1
     kernel=$(dd if="$bootdev" bs=4096 skip=1 count=256 2>/dev/null | sha256sum | awk '{print $1}')
-    [ "$kernel" = b31aa575bf377a57aecd36d82914373bfb733d17fa80b2e73b3145cc6408d701 ] || return 1
+    [ "$kernel" = 3bcd32acb87519b1bfd0c239cdb9360437c829dbb9f6bfdaa38d0b4cec1e1d51 ] || return 1
     gzip -dc /android.img.gz > /android.img || return 1
     [ "$(wc -c < /android.img | tr -d ' ')" = 67108864 ] &&
     [ "$(sha256sum /android.img | awk '{print $1}')" = "$expected" ] || return 1

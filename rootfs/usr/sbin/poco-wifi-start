@@ -1,0 +1,165 @@
+#!/bin/sh
+# Start Qualcomm vendor Wi-Fi/modem services in a private mount/PID namespace
+# with RAM-backed calibration copies and read-only /vendor and /persist mounts.
+set -eu
+
+B=/usr/lib/poco-wifi/bionic
+L=/run/poco-wifi
+
+[ -x "$B/linker64" ] || exit 0
+[ -x /vendor/bin/irsc_util ] || exit 0
+[ -f /vendor/etc/sec_config ] || exit 0
+[ ! -e /sys/class/net/wlan0 ] || exit 0
+
+# Single-instance guard so duplicate runs cannot leak loop devices or start
+# conflicting modem/Wi-Fi daemons.
+if ! mkdir "$L" 2>/dev/null; then
+    exit 0
+fi
+
+cleanup() {
+    if [ -f "$L/loops" ]; then
+        while read -r loop; do
+            [ -n "$loop" ] && losetup -d "$loop" 2>/dev/null || true
+        done < "$L/loops"
+    fi
+    rm -rf "$L"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+: > "$L/loops"
+: > "$L/parts"
+
+for part in modemst1 modemst2 fsg fsc; do
+    [ -b "/dev/disk/by-partlabel/$part" ] || exit 1
+    dd if="/dev/disk/by-partlabel/$part" of="$L/copy-$part" bs=1048576 2>/dev/null
+    loop=$(losetup --find --show "$L/copy-$part")
+    echo "$loop" >> "$L/loops"
+    echo "$part $loop" >> "$L/parts"
+done
+
+cat > "$L/inside.sh" << 'EOF'
+#!/bin/sh
+set -eu
+L=/run/poco-wifi
+B=/usr/lib/poco-wifi/bionic
+
+mount --make-rprivate /
+mount --rbind / /
+mount -o remount,bind,ro /
+
+mkdir -p "$L/origdev"
+mount --bind /dev "$L/origdev"
+mount -t tmpfs -o mode=0755,size=32m tmpfs /dev
+for node in null zero random urandom kmsg binder hwbinder vndbinder wlan diag ion ashmem uio0 qseecom; do
+    [ -c "$L/origdev/$node" ] || continue
+    : > "/dev/$node"
+    mount --bind "$L/origdev/$node" "/dev/$node"
+done
+for node in null zero random urandom binder hwbinder vndbinder; do
+    [ -c "/dev/$node" ] && chmod 666 "/dev/$node" || true
+done
+for source in "$L"/origdev/subsys_*; do
+    [ -c "$source" ] || continue
+    target=/dev/${source##*/}
+    : > "$target"
+    mount --bind "$source" "$target"
+done
+mkdir -p /dev/block/bootdevice/by-name /dev/socket /dev/socket/wifihal
+while read -r part loop; do
+    name=${loop##*/}
+    : > "/dev/$name"
+    mount --bind "$L/origdev/$name" "/dev/$name"
+    ln -s "/dev/$name" "/dev/block/bootdevice/by-name/$part"
+done < "$L/parts"
+mount -t tmpfs -o mode=0700 tmpfs "$L/origdev"
+
+mount -t tmpfs -o mode=0755,size=32m tmpfs /data
+mkdir -p /data/vendor/wifi /data/vendor/tombstones/rfs
+chmod 777 /data /data/vendor /data/vendor/wifi /data/vendor/tombstones/rfs
+
+mount -t tmpfs -o mode=0755,size=32m tmpfs /mnt
+mkdir -p /mnt/vendor/persist
+if [ -d /persist/rfs ]; then cp -a /persist/rfs /mnt/vendor/persist/; fi
+if [ -d /persist/hlos_rfs ]; then cp -a /persist/hlos_rfs /mnt/vendor/persist/; fi
+if [ -f /persist/wlan_mac.bin ]; then ln -s /persist/wlan_mac.bin /mnt/vendor/persist/wlan_mac.bin; fi
+if [ -d /firmware/modem ]; then mount -o bind /firmware/modem /vendor/firmware_mnt; fi
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null || true
+mount -t selinuxfs selinuxfs /sys/fs/selinux 2>/dev/null || true
+
+if [ -x /usr/lib/poco-wifi/log-sink ]; then
+    /usr/lib/poco-wifi/log-sink > "$L/android.log" 2>&1 &
+fi
+if [ -x "$B/firmware-helper.sh" ]; then
+    "$B/firmware-helper.sh" > "$L/fw-helper.log" 2>&1 &
+fi
+sleep 1
+
+# Run vndservicemanager (no SELinux shim) so cnss-daemon's binder lookup
+# returns immediately instead of looping forever waiting on /dev/vndbinder.
+if [ -x "$B/vndservicemanager" ]; then
+    (
+        export LD_LIBRARY_PATH="$B"
+        exec "$B/linker64" "$B/vndservicemanager" /dev/vndbinder
+    ) > "$L/manager.log" 2>&1 &
+    sleep 1
+fi
+
+LD_LIBRARY_PATH="$B:/vendor/lib64" "$B/linker64" /vendor/bin/irsc_util /vendor/etc/sec_config > "$L/irsc_util.log" 2>&1 || true
+
+for service in qrtr-ns pd-mapper tftp_server rmt_storage; do
+    [ -x "$B/$service" ] || continue
+    (
+        export LD_LIBRARY_PATH="$B"
+        if [ "$service" = qrtr-ns ]; then
+            exec "$B/linker64" "$B/$service" -f
+        else
+            exec "$B/linker64" "$B/$service"
+        fi
+    ) > "$L/$service.log" 2>&1 &
+    sleep 1
+done
+
+# Ensure cnss-daemon stays alive before booting the modem subsystem.
+if [ -x "$B/cnss-daemon" ]; then
+    for attempt in 1 2 3; do
+        (
+            export LD_LIBRARY_PATH="$B"
+            exec "$B/linker64" "$B/cnss-daemon" -n -l
+        ) > "$L/cnss-daemon.log" 2>&1 &
+        cnss_pid=$!
+        sleep 3
+        if kill -0 "$cnss_pid" 2>/dev/null; then
+            break
+        fi
+        sleep 2
+    done
+fi
+
+# Hold /dev/subsys_modem open permanently to power on and retain the modem/WLAN
+# subsystem without needing pm-service, access-test.so, or SELinux shims.
+if [ -c /dev/subsys_modem ]; then
+    (
+        exec 3</dev/subsys_modem
+        while :; do sleep 86400; done
+    ) &
+fi
+
+i=0
+while [ $i -lt 40 ]; do
+    st=$(cat /sys/bus/msm_subsys/devices/subsys7/state 2>/dev/null || echo UNKNOWN)
+    [ "$st" = "ONLINE" ] && break
+    sleep 1
+    i=$((i + 1))
+done
+sleep 5
+if [ ! -e /sys/class/net/wlan0 ]; then
+    printf 'ON\0' > /dev/wlan 2>"$L/wlan.log" || true
+fi
+wait
+EOF
+
+chmod 755 "$L/inside.sh"
+# exec replaces this shell so the EXIT trap does not tear down active loop devices.
+exec unshare -m -p -f --mount-proc /bin/sh "$L/inside.sh" > "$L/service.log" 2>&1

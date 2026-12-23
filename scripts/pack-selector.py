@@ -27,7 +27,7 @@ kernel = a.kernel.read_bytes() + decoder.unused_data
 ramdisk = a.ramdisk.read_bytes()
 zlib.decompress(kernel, 31)
 zlib.decompress(ramdisk, 31)
-if hashlib.sha256(kernel[:1048576]).hexdigest() != "b31aa575bf377a57aecd36d82914373bfb733d17fa80b2e73b3145cc6408d701":
+if hashlib.sha256(kernel[:1048576]).hexdigest() != "3bcd32acb87519b1bfd0c239cdb9360437c829dbb9f6bfdaa38d0b4cec1e1d51":
     raise SystemExit("Kernel does not match selector recovery guard")
 header = bytearray(original[:page])
 struct.pack_into("<I", header, 8, len(kernel))

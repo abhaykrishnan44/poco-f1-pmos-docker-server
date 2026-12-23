@@ -2110,9 +2110,10 @@ static const struct ui_rect RC_POWER_CONFIRM = { 60, 840, 450, 110 };
 static const struct ui_rect RC_POWER_CANCEL = { 570, 840, 450, 110 };
 
 /* Page 1: Wi-Fi Overview */
-static const struct ui_rect RC_BTN_SEARCH  = { 36,  434, 322, 110 };
-static const struct ui_rect RC_BTN_CONNECT = { 378, 434, 322, 110 };
-static const struct ui_rect RC_BTN_THIRD   = { 720, 434, 324, 110 };
+static const struct ui_rect RC_BTN_SEARCH  = { 36,  434, 240, 110 };
+static const struct ui_rect RC_BTN_CONNECT = { 292, 434, 240, 110 };
+static const struct ui_rect RC_BTN_THIRD   = { 548, 434, 240, 110 };
+static const struct ui_rect RC_BTN_SCROFF  = { 804, 434, 240, 110 };
 
 static const struct ui_rect RC_PAGE_PREV   = { 760, 570, 130, 54 };
 static const struct ui_rect RC_PAGE_NEXT   = { 904, 570, 130, 54 };
@@ -2300,23 +2301,28 @@ static void render_page_overview(struct app_state *app) {
 
     /* Action Buttons Row */
     int busy = (app->scan_fd >= 0 || app->conn_fd >= 0);
-    int can_search = (!busy && !app->is_connected);
+    int can_search = (!busy && !app->is_connected && !app->wifi_disabled);
     fill_round_rect(st, RC_BTN_SEARCH.x, RC_BTN_SEARCH.y, RC_BTN_SEARCH.w, RC_BTN_SEARCH.h, 18,
                     (app->scan_fd >= 0) ? COL_KEY_PRESS : (can_search ? COL_BTN_BLUE : COL_BTN_GRAY));
     draw_text_centered(st, RC_BTN_SEARCH.x, RC_BTN_SEARCH.y, RC_BTN_SEARCH.w, RC_BTN_SEARCH.h,
-                       (app->scan_fd >= 0) ? "Scanning..." : "Search", 4,
-                       (app->is_connected && app->scan_fd < 0) ? COL_MUTED : COL_TEXT);
+                       (app->scan_fd >= 0) ? "Scan..." : "Search", 3,
+                       ((app->is_connected || app->wifi_disabled) && app->scan_fd < 0) ? COL_MUTED : COL_TEXT);
 
-    int can_conn = (!busy && app->selected_ssid[0] != '\0');
+    int can_conn = (!busy && !app->wifi_disabled && app->selected_ssid[0] != '\0');
     fill_round_rect(st, RC_BTN_CONNECT.x, RC_BTN_CONNECT.y, RC_BTN_CONNECT.w, RC_BTN_CONNECT.h, 18,
                     (app->conn_fd >= 0) ? COL_KEY_PRESS : (can_conn ? COL_BTN_GREEN : COL_BTN_GRAY));
     draw_text_centered(st, RC_BTN_CONNECT.x, RC_BTN_CONNECT.y, RC_BTN_CONNECT.w, RC_BTN_CONNECT.h,
-                       (app->conn_fd >= 0) ? "Wait..." : "Connect", 4, COL_TEXT);
+                       (app->conn_fd >= 0) ? "Wait..." : "Connect", 3, COL_TEXT);
 
-    const char *third_lbl = (app->is_connected || app->conn_fd >= 0) ? "Disconn" : "Screen Off";
-    uint32_t third_col = (app->is_connected || app->conn_fd >= 0) ? COL_BTN_RED : COL_KEY_SPEC;
+    const char *third_lbl = (app->is_connected || app->conn_fd >= 0) ? "Disconn" :
+                            (app->wifi_disabled ? "Wi-Fi On" : "Wi-Fi Off");
+    uint32_t third_col = (app->is_connected || app->conn_fd >= 0) ? COL_BTN_RED :
+                         (app->wifi_disabled ? COL_BTN_GREEN : 0xFFB45309);
     fill_round_rect(st, RC_BTN_THIRD.x, RC_BTN_THIRD.y, RC_BTN_THIRD.w, RC_BTN_THIRD.h, 18, third_col);
-    draw_text_centered(st, RC_BTN_THIRD.x, RC_BTN_THIRD.y, RC_BTN_THIRD.w, RC_BTN_THIRD.h, third_lbl, 4, COL_TEXT);
+    draw_text_centered(st, RC_BTN_THIRD.x, RC_BTN_THIRD.y, RC_BTN_THIRD.w, RC_BTN_THIRD.h, third_lbl, 3, COL_TEXT);
+
+    fill_round_rect(st, RC_BTN_SCROFF.x, RC_BTN_SCROFF.y, RC_BTN_SCROFF.w, RC_BTN_SCROFF.h, 18, COL_KEY_SPEC);
+    draw_text_centered(st, RC_BTN_SCROFF.x, RC_BTN_SCROFF.y, RC_BTN_SCROFF.w, RC_BTN_SCROFF.h, "Scr Off", 3, COL_TEXT);
 
     /* Wi-Fi Networks List Container */
     fill_round_rect(st, 36, 562, 1008, 710, 20, COL_CARD);
@@ -2808,7 +2814,7 @@ static void render_ui(struct app_state *app) {
     struct drm_state *st = &app->drm;
     st->ui_top_inset = 0;
     fill_rect(st, 0, 0, (int)st->width, (int)st->height, COL_BG);
-    st->ui_top_inset = st->height / 16;
+    st->ui_top_inset = st->height / 40;
 
     /* Header */
     draw_text_clipped(st, 36, 46, "POCO F1 Linux", 4, COL_TEXT, 470);
@@ -2874,12 +2880,12 @@ static void render_ui(struct app_state *app) {
 
     char foot[96];
     if (app->bat_pct >= 0) {
-        snprintf(foot, sizeof(foot), "10s off | Bat: %d%% %s | Power wakes",
+        snprintf(foot, sizeof(foot), "10s off | Bat: %d%% %s | Power/2x tap wakes",
                  app->bat_pct, app->bat_status[0] ? app->bat_status : "");
     } else {
-        snprintf(foot, sizeof(foot), "Auto screen off in 10s  |  Power key wakes/sleeps");
+        snprintf(foot, sizeof(foot), "Auto screen off in 10s  |  Power or 2x tap wakes");
     }
-    draw_text_centered(st, 0, 2236, (int)st->width, 60, foot, 3, COL_MUTED);
+    draw_text_centered(st, 0, 2208, (int)st->width, 36, foot, 2, COL_MUTED);
 }
 
 static void handle_tap(struct app_state *app, int px, int py) {
@@ -3046,9 +3052,31 @@ static void handle_tap(struct app_state *app, int px, int py) {
         if (app->is_connected || app->conn_fd >= 0) {
             app->user_disconnected = 1;
             do_disconnect(app);
+        } else if (app->wifi_disabled) {
+            unlink(WIFI_DISABLED_FLAG);
+            app->wifi_disabled = 0;
+            app->user_disconnected = 0;
+            run_sh_wait("/sbin/ip link set wlan0 up 2>/dev/null || true");
+            snprintf(app->status_line, sizeof(app->status_line), "Wi-Fi ON - tap Search");
+            app->dirty = 1;
         } else {
-            set_display(&app->drm, 0);
+            stop_scan(app);
+            app->wifi_disabled = 1;
+            app->user_disconnected = 1;
+            FILE *wf = fopen(WIFI_DISABLED_FLAG, "w");
+            if (wf) { fputs("1\n", wf); fclose(wf); }
+            do_disconnect(app);
+            run_sh_wait("/sbin/ip link set wlan0 down 2>/dev/null || true");
+            app->ap_count = 0;
+            app->ap_page = 0;
+            app->selected_ap = -1;
+            snprintf(app->status_line, sizeof(app->status_line), "Wi-Fi OFF");
+            app->dirty = 1;
         }
+        return;
+    }
+    if (hit_rect(&RC_BTN_SCROFF, px, py)) {
+        set_display(&app->drm, 0);
         return;
     }
 
@@ -4519,13 +4547,14 @@ int main(int argc, char **argv) {
             int is_ts = (fd == app.touch_fd);
             struct input_event ev;
             while (read(fd, &ev, sizeof(ev)) == sizeof(ev)) {
-                if (ev.type == EV_KEY && ev.code == KEY_POWER && ev.value == 1) {
-                    if (app.drm.is_on) {
+                if (ev.type == EV_KEY && ev.value == 1 &&
+                    (ev.code == KEY_POWER || (ev.code == KEY_WAKEUP && !app.drm.is_on))) {
+                    if (ev.code == KEY_POWER && app.drm.is_on) {
                         app.touch_down = 0;
                         app.active_slot = -1;
                         app.dirty = 0;
                         set_display(&app.drm, 0);
-                    } else {
+                    } else if (!app.drm.is_on) {
                         refresh_net_status(&app);
                         refresh_sys_stats(&app);
                         if (app.page == PAGE_DOCKER || app.page == PAGE_HA) {
