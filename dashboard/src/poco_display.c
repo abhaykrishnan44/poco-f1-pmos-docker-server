@@ -764,8 +764,8 @@ static void read_iface_ipv4(const char *ifname, char *out, size_t out_sz) {
     close(s);
 }
 
-#define CHG_LIMIT_MIN 50
-#define CHG_LIMIT_MAX 66
+#define CHG_LIMIT_MIN 70
+#define CHG_LIMIT_MAX 80
 
 static void read_connected_ssid_once(char *out, size_t out_sz) {
     out[0] = '\0';
@@ -813,7 +813,24 @@ static void read_connected_ssid_once(char *out, size_t out_sz) {
 }
 
 static void enforce_charge_limit(struct app_state *app) {
-    app->charge_limited = 0;
+    const char *imax_path = "/sys/class/power_supply/pmi8998-charger/current_max";
+    if (access(imax_path, W_OK) != 0 || app->bat_pct < 0) {
+        app->charge_limited = 0;
+        app->charging_to_max = 0;
+        return;
+    }
+    if (app->bat_pct >= CHG_LIMIT_MAX) {
+        app->charge_limited = 1;
+        app->charging_to_max = 0;
+    } else if (app->bat_pct <= CHG_LIMIT_MIN) {
+        app->charge_limited = 0;
+        app->charging_to_max = 1;
+    }
+    /* Cap USB input at 100 mA while limited so USB stays online while battery coasts down. */
+    write_sysfs(imax_path, app->charge_limited ? "100000" : "1500000");
+    app->bat_slate = app->charge_limited ? 1 : 0;
+    app->bat_full_cap = CHG_LIMIT_MAX;
+    app->bat_rechg = CHG_LIMIT_MIN;
 }
 
 static void stop_scan(struct app_state *app) {
@@ -2507,8 +2524,9 @@ static void render_page_stats(struct app_state *app) {
              app->bat_slate, app->bat_full_cap, app->bat_rechg, app->bat_siop);
     draw_text_clipped(st, 62, 442, line, 3, COL_MUTED, 956);
 
-    snprintf(line, sizeof(line), "Charge control: device default");
-    draw_text_clipped(st, 62, 484, line, 3, COL_MUTED, 956);
+    snprintf(line, sizeof(line), "Charge control: %s",
+             app->charge_limited ? "BYPASS 100mA (coast to 70%)" : "CHARGING (cap at 80%)");
+    draw_text_clipped(st, 62, 484, line, 3, app->charge_limited ? COL_GREEN : COL_ACCENT, 956);
 
     /* Card 2: System Hardware & OS */
     fill_round_rect(st, 36, 562, 1008, 320, 20, COL_CARD);
