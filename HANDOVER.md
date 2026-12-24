@@ -1,53 +1,68 @@
 # POCO F1 dual-boot handover
 
-## Current state
+## Current verified state (postmarketOS — active on `main`)
 
-The tested device is a rooted POCO F1, codename `beryllium`, with Android 12 and Magisk. The original boot backup is a 64 MiB image with SHA-256 `2a67f16029a83aba7a629914fc1ed6adc0d8cb06f688828fe46b85942aa596c7`. This is a device-specific patched Android boot image. The installed selector at the last verified boot had SHA-256 `3a6262d01e6f3508179ae67b57c794536da4b0ba898d04d27f43c6d240ff905f` (previous `eab4d5829adf789122dcec0df61ea62ed7cff5746e15ceae7d1a0400de48999c` backed up at `/mnt/poco-sd/poco-f1-alpine/selector_prev_eab4d582.img`). Note: Magisk's `/data/adb/poco-dualboot` copy on Android still holds the previous selector until updated from Android, so booting Android will re-arm `eab4d582...` until that copy is replaced with `3a6262d0...`. A rebuilt selector will generally have a different hash.
+- **Device:** Rooted POCO F1 (`beryllium`), Tianma panel (`dsi_tianma_fhd_nt36672a_video_display`), Novatek touch (`nt36672a-ts` / `novatek-nvt-ts`).
+- **OS:** postmarketOS / Nura `v26.12`, kernel `Linux xiaomi-beryllium 7.1.0-rc1-sdm845 #5-postmarketos-qcom-sdm845 SMP PREEMPT aarch64` (`systemd`).
+- **Boot image (`boot` / `/dev/sde45`):** `pmos-native-menu-boot.img` (`28,098,560` bytes, SHA-256 `8fab7475c4f0304b6c91afcdfa8fc70ccb098272c176fd5bf928e1b9d9bec7c4`).
+  - Logo-free / splash-free cmdline: `vt.global_cursor_default=0 loglevel=3 quiet logo.nologo console=ttyMSM0,115200 pmos_boot_uuid=952d6053-a3a7-4a52-85a7-98c5c25734e5 pmos_root_uuid=806f3de1-29b4-4b67-93e1-460d5f262db7 pmos_rootfsopts=defaults`.
+  - Runs `selector/menu_pmos.c` (`/usr/bin/poco-boot-menu`) via `selector/pmos-dualboot-hook.sh` (`/hooks-cleanup/10-poco-dualboot.sh`):
+    - **`postmarketOS` (`VolUp` or 5 s timeout):** continues straight to `switch_root` with **zero flash writes** to `boot`.
+    - **`Android` (`VolDn` or tap):** verifies `/sysroot/var/lib/poco/android_boot.img` (`67,108,864` bytes, SHA-256 `2a67f16029a83aba7a629914fc1ed6adc0d8cb06f688828fe46b85942aa596c7`), writes it to `PARTNAME=boot` with `conv=fsync`, verifies read-back SHA-256, and reboots into Android.
+  - Previous non-menu native boot image: `pmos-native-boot.img` (`28,086,272` bytes, SHA-256 `ae4914818035c20b1dc9496f7fb0bb36aa456477952b7c2f0dfe37a0f4b8cdc4`).
+- **SD card (`/dev/mmcblk0`, native GPT — no exFAT / no loop image):**
+  - `mmcblk0p1` → `/boot` (`ext2`, `LABEL=pmOS_boot`, `UUID=952d6053-a3a7-4a52-85a7-98c5c25734e5`, `503.6M` total, `74.1M` used, `403.9M` free, `16%`).
+  - `mmcblk0p2` → `/` (`ext4`, `LABEL=pmOS_root`, `UUID=806f3de1-29b4-4b67-93e1-460d5f262db7`, `28.6G` total, `955.9M` used, `26.2G` free, `3%`).
+- **Cold-boot performance:**
+  - Before native migration (exFAT + loop + plymouth): `20.89 s` kernel + `15.60 s` userspace = **`36.49 s`**.
+  - After splash/service cleanup (still exFAT + loop): `20.03 s` kernel + `14.18 s` userspace = **`34.21 s`**.
+  - **Native GPT `ext2`/`ext4` (current, without menu wait):** `4.59 s` kernel + `11.06 s` userspace = **`15.65 s`**.
+  - **With 5 s boot menu:** ~`20–25 s` total to SSH ready.
+- **Docker & networking:**
+  - `docker 29.10.2`, `containerd`, `overlayfs`, `systemd` cgroup driver, **`CgroupVersion=2`**, **zero warnings**.
+  - `nftables` (`1.1.7-r1`) + `nftables-systemd` installed and **enabled**; `/etc/nftables.d/51_docker.nft` loads on every boot.
+  - Wi-Fi (`wlan0`, native `ath10k`) auto-connects via NetworkManager; bridge container `ping 1.1.1.1` verified cold-boot: **2/2 received, 0% loss (`33.1–37.6 ms`)**.
+  - `poco_display`'s legacy Alpine `10.42.0.1` `apply_usb_failover()` is guarded by `is_alpine_usb_subnet()` so postmarketOS (`172.16.42.1/16`) never gets stray `lo` addresses or `usb0` `SNAT` rules.
+- **Dashboard (`poco_display`):**
+  - Deployed SHA-256: `65e2ae71f8f148bee5fe4fe7cded11b11cbd0beb6f4197e423eb7a0ff7d49e26` (`poco-display.service` enabled, `After=plymouth-quit.service`).
+  - Portable backlight (`/sys/class/backlight/backlight` scaled to `max_brightness / 2`) and battery (`qcom-battery` / `pmi8998-charger`).
+  - **Software double-tap to wake** (`uses_soft_dt2w()`): mainline `novatek-nvt-ts` has no `gesture_enable`/`KEY_WAKEUP` and is devlinked to the DSI panel; screen-off clears the framebuffer and sets backlight `brightness=0`/`bl_power=4` while keeping CRTC/DSI alive so `/dev/input/event3` detects two taps within `500 ms` / `220 px`.
+  - Power page buttons: **Reboot to Android** (`/usr/sbin/poco-reboot-android` → `/var/lib/poco/android_boot.img`), **Reboot**, **Reboot to Fastboot** (`LINUX_REBOOT_CMD_RESTART2`, `"bootloader"`), and **Power Off** (`sync; /sbin/poweroff`).
+- **Idle CPU, RAM & thermals:**
+  - `/etc/modprobe.d/blacklist-fastrpc.conf` disables the failing `qcom,fastrpc` probe loop (`Assign memory protection call failed -22`).
+  - Idle CPU: **`98–99%` idle**, load average **`0.30`**.
+  - Idle RAM (with Docker running): **`361 MiB` used / `4,860 MiB` available** (`5,542 MiB` total, `8,313 MiB` zram swap free).
+  - Thermals: **`~39–44 °C`**.
+- **Off-device backups (not in Git):**
+  - Original SD personal data + boot images: `/Volumes/Macintosh_External/Backup_poco/SD` (`1.5G`, all 2,513 real files verified; `android_boot.img` `2a67f160...`).
+  - Full live postmarketOS backup: `/Volumes/Macintosh_External/Backup_poco/pmos_live_backup/` (`pmos_boot.tar.gz` `71M`, `pmos_root.tar.gz` `480M`, both `gzip -t` verified).
+  - Original Android boot backup on phone: `/var/lib/poco/android_boot.img` (`2a67f16029a83aba7a629914fc1ed6adc0d8cb06f688828fe46b85942aa596c7`).
+- **Known note:** Magisk's `/data/adb/poco-dualboot` copy in Android still holds an older 4.9 selector image until updated from Android; after booting Android you can return to postmarketOS via Fastboot (`fastboot flash boot local/pmos/pmos-native-menu-boot.img`) until that Magisk copy is replaced.
 
-The selector defaults to Alpine after five seconds and supports touch and volume keys. Android selection restores the embedded Android boot image and reboots. A Magisk late-start service re-arms the selector after Android boots. The Alpine root filesystem is an 8 GiB ext4 file on the SD card at `poco-f1-alpine/rootfs.ext4`. The existing internal Android partition table was preserved. The original SD volume was `6AA1-6241`, which is not a portable identifier.
+## Access
 
-Docker 26.1.5 and rebuilt kernel `4.9.337-poco-docker #3` were verified. All 4 blkio throttle warnings are now gone (`CONFIG_BLK_DEV_THROTTLING=y`). Only `No cpu cfs quota/period support` remains (`CONFIG_CFS_BANDWIDTH` depends on `!SCHED_WALT`, and NGK enables `CONFIG_SCHED_WALT=y`). The kernel `drivers/base/dd.c` infinite `deferred_probe_work_func()` loop was removed (stopping `kworker/5:1` from pinning CPU 5 at 2.803 GHz / 71.7°C); post-fix idle is **96%**, `policy0` sits at `300000` kHz, `policy4` spends ~98.5% of idle time at `825600` kHz, and `cpu0-silver-usr`/`cpu1-gold-step` dropped to **44.8°C**. `CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y` is now the kernel default so the 5-second selector also boots cool. A RAM-only container ran with overlay2 and reached the Docker bridge gateway. USB NCM, the dashboard, Android return, Magisk re-arm, and USB SSH were tested. Docker internet access was not verified.
+- **USB SSH:** `ssh root@172.16.42.1` (public-key auth, `PermitRootLogin prohibit-password`).
+- **Wi-Fi SSH:** `ssh root@<wlan0-ip>` (DHCP assigned by NetworkManager).
+- **Web dashboard:** `http://172.16.42.1/` (and `:8080`). Initial password is stored on device in `/var/lib/poco/initial-web-password` (treat as a secret).
 
-The dashboard notch inset (`ui_top_inset = st->height / 40`, 56 px on 1080×2246) and double-tap to wake (`gesture_enable=1` on `NVT-ts` plus `KEY_WAKEUP` handling when off) were verified on the physical display. Both CPU policies (`policy0` and `policy4`) are set to `schedutil` in `rootfs/etc/poco/boot` (fixing the kernel's `performance` default that kept cores pegged at 1.77/2.80 GHz and idle temperatures at ~58–68°C). The dashboard footer was moved to `y=2208, h=36` (scale 2) so it sits inside the 2246 px frame and mentions double-tap wake; installed SHA-256 is `8b11db15cc1887de21693bf514eda2a311c989e5854277bd98dfac5fabd226a8` (4-button Wi-Fi action row with direct `Wi-Fi Off`/`Wi-Fi On` toggle and `Scr Off`).
+## Key commits on `main`
 
-Wi-Fi (`wlan0`, `wlan1`, `p2p0`) now starts automatically on cold boot in Alpine with **no** `pm-service` and **no** `access-test.so` SELinux bypass shim. Two root causes blocked earlier tests: `CONFIG_IPC_ROUTER_SECURITY=y` stalled all `AF_MSM_IPC` sockets until `irsc_util /vendor/etc/sec_config` ran, and `/dev/uio0` was omitted from the isolated `/dev` (stalling `rmt_storage`). `rootfs/usr/sbin/poco-wifi-start` now runs in a private mount/PID namespace with RAM-backed calibration copies (`modemst1`, `modemst2`, `fsg`, `fsc`), read-only `/vendor` and `/persist` mounts (with `/persist/wlan_mac.bin` symlinked into the RAM `/mnt/vendor/persist`), world-accessible `/dev/{null,zero,random,urandom,binder,hwbinder,vndbinder}` (so `pd-mapper` can open `/dev/urandom`), `selinuxfs` (permissive `enforce=0`) + `vndservicemanager` (so `cnss-daemon` does not block forever on `/dev/vndbinder`), a 3-attempt readiness check for `cnss-daemon`, and a permanent `/dev/subsys_modem` fd hold. Cold boot reached `icnss: QMI Server Connected: state: 0x981`, `icnss: WLAN FW is ready: 0xd87`, loaded `wlan_mac.bin`, and completed `iw dev wlan0 scan`. Broken self-referencing `/sbin/wpa_supplicant`, `/sbin/wpa_cli`, and `/sbin/wpa_passphrase` symlinks on the live phone (and in the old `poco-f1-alpine:latest` image, since deleted) were replaced with `alpine:3.20` `wpa_supplicant-2.10-r11` binaries. Actual WPA association and internet traffic over `wlan0` still need user testing.
+- `5bf1636` — Add native `7.1` 2-option postmarketOS/Android boot menu (`selector/menu_pmos.c`, `selector/pmos-dualboot-hook.sh`)
+- `f41184f` — Replace obsolete Boot Menu button with Power Off on Power page
+- `57970f7` — Add Boot Menu (Selector) button to Power page (superseded by `f41184f`)
+- `7c49cb9` — Add soft DT2W, USB failover guard, and 3-option postmarketOS boot selector
+- `3713522` — Add Reboot to Fastboot and portable backlight/`qcom-battery` support
+- `6a97d23` — Legacy Alpine `4.9` milestone: NGK `deferred_probe` CPU loop fix, cold-boot Wi-Fi, notch/DT2W, Wi-Fi toggle
 
-## Architecture
+## Legacy Alpine Linux `4.9.337` (NGK) notes
 
-The boot image uses the original header and appended device trees, the custom kernel, and a selector initramfs. `selector/init` checks the boot tag and kernel fingerprint before restoring the embedded Android image. It mounts the SD card and the ext4 image and switches root into Alpine. The USB gadget uses NCM at `10.42.0.2` and a limited DHCP server. The relay exposes the dashboard web service over USB IPv6. The touchscreen dashboard uses DRM and Linux input events.
+Alpine was removed from the phone's SD card during the native postmarketOS migration, and its sources remain in the repository (`kernel/`, `rootfs/`, `scripts/`, `selector/menu.c`, `selector/init`) at commit `6a97d23`:
+- Kernel `4.9.337-poco-docker #3` (`kernel/Image.gz`, SHA-256 `410ba18fe414e31773e3d1ecff25105a2eaa194d295da79830078f07d794a0be`, first-1 MiB guard `3bcd32acb87519b1bfd0c239cdb9360437c829dbb9f6bfdaa38d0b4cec1e1d51`).
+- Patched `drivers/base/dd.c` deferred-probe loop and added cold-boot Wi-Fi (`rootfs/usr/sbin/poco-wifi-start`) via `irsc_util`, `/dev/uio0`, `selinuxfs` (permissive), `vndservicemanager`, `cnss-daemon`, and `/dev/subsys_modem` fd hold.
+- Superseded by native postmarketOS (`7.1.0-rc1-sdm845`) for `cgroup v2`, native `ath10k` Wi-Fi, and ongoing upstream maintenance.
 
-`rootfs/etc/poco/boot` mounts runtime filesystems and cgroups, places transient logs in RAM, mounts vendor, persist and modem partitions read-only, sets `schedutil` on `cpufreq` policies, enables `NVT-ts` `gesture_enable`, configures USB, generates SSH host keys, and backgrounds `/usr/sbin/poco-wifi-start` (when `/usr/lib/poco-wifi/bionic/linker64` is locally staged on the device; proprietary vendor binaries are excluded from Git). `rootfs/etc/inittab` starts the dashboard, Docker and SSH. The SD root filesystem and Docker data remain writable. Keep writes low and monitor SD health. Do not remove the card while Alpine is running. Do not kill `poco-wifi-start`'s daemons or close `/dev/subsys_modem` while `modem`/`wlan0` are active, as abrupt teardown can trigger a PMIC/TZ hardware reset.
+## Next optional work
 
-The dashboard creates a web password under `/var/lib/poco/initial-web-password` on first use. Treat it as a secret. The HTTP interface has no TLS. Use a trusted USB connection. SSH listens on the USB address, permits root public-key login, and disables password authentication and forwarding. The installed phone has both a restricted automation key and the owner's interactive key. Fresh builds install only the public key supplied to the build script.
-
-## Installing on a fresh matching device
-
-This procedure is for a **fresh, matching** installation with the original boot image currently installed. The installer refuses existing dual-boot state. It has not been tested end-to-end on a fresh device since these scripts were assembled.
-
-1. Verify the exact device, boot checksum, bootloader/recovery access, Magisk root, SD layout and an independently restorable Android backup. Verify fastboot can see the phone. Do not proceed on a checksum mismatch. No repartitioning is required.
-2. Build the selector and root filesystem as in the README. Stage the SD card. The selector expects the card's second partition at `/dev/mmcblk0p2` and the specified file path. Review the actual block layout before installing.
-3. Run `bash scripts/prepare-android-stage.sh /path/to/android-boot.img`. Copy `local/android-stage` with ADB to `/data/local/tmp/poco-f1-install`. Verify the card is mounted in Android and identify its real path under `/mnt/media_rw`.
-4. In an interactive rooted Android shell run `sh /data/local/tmp/poco-f1-install/install-android.sh /mnt/media_rw/VOLUME/poco-f1-alpine`. Review the prompt and type INSTALL only after checking recovery. This writes the boot partition and installs a Magisk re-arm service. It verifies the write and attempts to restore Android on failure.
-5. Reboot manually. The menu defaults to Alpine. Check USB SSH, touch, Docker and Android return. Verify that Android boots and the service re-arms the selector before relying on dual boot.
-
-The installer does not partition, format, reboot or repair a mismatched phone. It checks image and marker hashes but does not validate the entire SD filesystem. The operator must verify the SD image and backup independently. Never use the tested boot image or recovery guards on a different ROM.
-
-## Recovery and existing installations
-
-The Android return helper checks the current boot hash against the SD marker and verifies the Android backup before writing. The selector's Android path also validates its boot tag and kernel fingerprint. A failed write can leave the device unable to boot. Keep a verified copy of the original boot image on the host and a working fastboot recovery route.
-
-For permanent Android-only operation, boot rooted Android, disable or remove `/data/adb/service.d/poco-selector-rearm.sh`, then restore the verified original boot image with fastboot. Disabling the service alone does not replace the selector. Confirm the target device and original checksum before flashing. The service and images live under `/data/adb/poco-dualboot`. Do not delete backups until recovery is verified.
-
-On the existing phone, use USB SSH for routine inspection. The local workspace helper `work/poco_ssh/poco-ssh` uses a dedicated restricted key and pinned host key. Its private key is local only. The owner can use their own key with `ssh root@10.42.0.2`. Verify the host key independently on first connection. The local helper is intentionally outside the repository.
-
-## Rebuilding the kernel
-
-The included `kernel/Image.gz` is the tested compressed kernel, without appended device trees. SHA-256 is `410ba18fe414e31773e3d1ecff25105a2eaa194d295da79830078f07d794a0be` (first-1 MiB selector recovery guard: `3bcd32acb87519b1bfd0c239cdb9360437c829dbb9f6bfdaa38d0b4cec1e1d51`). The selector packer appends device trees from the matching local Android image.
-
-The source base is [NGK](https://github.com/Pierre2324/NGK_android_kernel_xiaomi_sdm845) commit `294d27e2ffbd55dc78db0a5b4ad59eea9373c706`. Kernel source is GPL-2.0; see `kernel/COPYING`. The preparation script and config document the local changes. The build uses case-sensitive Docker volumes because the kernel contains filenames that differ only by case. Run `bash scripts/build-kernel.sh` on a host with Docker amd64 support. It clones the pinned source into the `poco-f1-kernel-src` Docker volume, applies preparation edits, and builds in the `poco-f1-kernel-out` volume. The source build recipe has not been independently rebuilt from scratch in this handover. Toolchain and timestamps can change output bytes.
-
-The selector build intentionally accepts only the included kernel fingerprint. A rebuilt kernel requires separate testing, a reviewed update to the packer and selector recovery fingerprint, and an updated installation profile. Do not substitute it blindly.
-
-## Next work
-
-Test WPA association and internet access over `wlan0` from the dashboard Wi-Fi tab (and verify the updated footer positioning on the physical screen). Consider rebuilding the kernel with `CONFIG_CFS_BANDWIDTH` and `CONFIG_BLK_DEV_THROTTLING` (updating the selector/recovery guards after separate validation), testing the fresh-install workflow on a recoverable matching device, and pinning package versions and container digests. Note that on the live phone rollback backups are under `/var/lib/poco/before-notch-ssh` and `/var/lib/poco/before-inset40-dt2w`. Never publish raw boot backups, full partition dumps, private keys, Wi-Fi passwords, vendor binaries, or private transcripts.
+- Update Magisk's `/data/adb/poco-dualboot` copy inside Android with `pmos-native-menu-boot.img` (`8fab7475...`) so booting Android automatically re-arms the postmarketOS menu.
+- Deploy containers (Home Assistant, manga/anime reader, etc.) directly onto `/var/lib/docker` (`26.2G` free native `ext4`).
+- Never publish raw boot backups, full partition dumps, private keys, Wi-Fi passwords, vendor binaries, or private transcripts.
