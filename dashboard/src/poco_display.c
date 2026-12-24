@@ -15,9 +15,11 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/sysinfo.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
@@ -230,8 +232,18 @@ static void set_display(struct drm_state *st, int on) {
         if (st->dpms_prop_id) {
             drmModeConnectorSetProperty(st->fd, st->conn_id, st->dpms_prop_id, DRM_MODE_DPMS_ON);
         }
-        write_sysfs("/sys/class/backlight/panel0-backlight/bl_power", "0");
-        write_sysfs("/sys/class/backlight/panel0-backlight/brightness", "180");
+        const char *bl_dir = (access("/sys/class/backlight/backlight/brightness", F_OK) == 0)
+            ? "/sys/class/backlight/backlight"
+            : "/sys/class/backlight/panel0-backlight";
+        char bl_pow[96], bl_bri[96], bl_max[96], mbuf[32], val[32];
+        snprintf(bl_pow, sizeof(bl_pow), "%s/bl_power", bl_dir);
+        snprintf(bl_bri, sizeof(bl_bri), "%s/brightness", bl_dir);
+        snprintf(bl_max, sizeof(bl_max), "%s/max_brightness", bl_dir);
+        int max_b = (read_sysfs_str(bl_max, mbuf, sizeof(mbuf)) == 0 && atoi(mbuf) > 0) ? atoi(mbuf) : 255;
+        int target_b = (max_b > 255) ? (max_b / 2) : 180;
+        snprintf(val, sizeof(val), "%d", target_b);
+        write_sysfs(bl_pow, "0");
+        write_sysfs(bl_bri, val);
         st->is_on = 1;
         {
             static int logged_on = 0;
@@ -241,8 +253,14 @@ static void set_display(struct drm_state *st, int on) {
             }
         }
     } else {
-        write_sysfs("/sys/class/backlight/panel0-backlight/brightness", "0");
-        write_sysfs("/sys/class/backlight/panel0-backlight/bl_power", "4");
+        const char *bl_dir = (access("/sys/class/backlight/backlight/brightness", F_OK) == 0)
+            ? "/sys/class/backlight/backlight"
+            : "/sys/class/backlight/panel0-backlight";
+        char bl_pow[96], bl_bri[96];
+        snprintf(bl_pow, sizeof(bl_pow), "%s/bl_power", bl_dir);
+        snprintf(bl_bri, sizeof(bl_bri), "%s/brightness", bl_dir);
+        write_sysfs(bl_bri, "0");
+        write_sysfs(bl_pow, "4");
         if (st->dpms_prop_id) {
             drmModeConnectorSetProperty(st->fd, st->conn_id, st->dpms_prop_id, DRM_MODE_DPMS_OFF);
         }
@@ -854,13 +872,16 @@ static int parse_host_port(const char *ports_str) {
 
 static void refresh_sys_stats(struct app_state *app) {
     char buf[64];
-    if (read_sysfs_str("/sys/class/power_supply/battery/voltage_now", buf, sizeof(buf)) == 0)
+    if (read_sysfs_str("/sys/class/power_supply/battery/voltage_now", buf, sizeof(buf)) == 0 ||
+        read_sysfs_str("/sys/class/power_supply/qcom-battery/voltage_now", buf, sizeof(buf)) == 0)
         app->bat_mv = (int)(atol(buf) / 1000L);
-    if (read_sysfs_str("/sys/class/power_supply/battery/current_now", buf, sizeof(buf)) == 0)
+    if (read_sysfs_str("/sys/class/power_supply/battery/current_now", buf, sizeof(buf)) == 0 ||
+        read_sysfs_str("/sys/class/power_supply/qcom-battery/current_now", buf, sizeof(buf)) == 0)
         app->bat_ma = (int)(atol(buf) / 1000L);
     if (read_sysfs_str("/sys/class/power_supply/battery/batt_current_ua_avg", buf, sizeof(buf)) == 0)
         app->bat_avg_ma = (int)(atol(buf) / 1000L);
-    if (read_sysfs_str("/sys/class/power_supply/battery/temp", buf, sizeof(buf)) == 0)
+    if (read_sysfs_str("/sys/class/power_supply/battery/temp", buf, sizeof(buf)) == 0 ||
+        read_sysfs_str("/sys/class/power_supply/qcom-battery/temp", buf, sizeof(buf)) == 0)
         app->bat_temp_dc = atoi(buf);
     if (read_sysfs_str("/sys/class/power_supply/battery/batt_slate_mode", buf, sizeof(buf)) == 0)
         app->bat_slate = atoi(buf);
@@ -870,7 +891,8 @@ static void refresh_sys_stats(struct app_state *app) {
         app->bat_siop = atoi(buf);
     if (read_sysfs_str("/sys/class/power_supply/battery/batt_soc_rechg", buf, sizeof(buf)) == 0)
         app->bat_rechg = atoi(buf);
-    if (read_sysfs_str("/sys/class/power_supply/usb/online", buf, sizeof(buf)) == 0)
+    if (read_sysfs_str("/sys/class/power_supply/usb/online", buf, sizeof(buf)) == 0 ||
+        read_sysfs_str("/sys/class/power_supply/pmi8998-charger/online", buf, sizeof(buf)) == 0)
         app->usb_online = atoi(buf);
 
     struct sysinfo si;
@@ -1122,7 +1144,8 @@ static void refresh_net_status(struct app_state *app) {
     snprintf(prev_bstat, sizeof(prev_bstat), "%s", app->bat_status);
 
     char bbuf[32];
-    if (read_sysfs_str("/sys/class/power_supply/battery/capacity", bbuf, sizeof(bbuf)) == 0) {
+    if (read_sysfs_str("/sys/class/power_supply/battery/capacity", bbuf, sizeof(bbuf)) == 0 ||
+        read_sysfs_str("/sys/class/power_supply/qcom-battery/capacity", bbuf, sizeof(bbuf)) == 0) {
         int pct = atoi(bbuf);
         if (pct < 0) pct = 0;
         if (pct > 100) pct = 100;
@@ -1130,7 +1153,8 @@ static void refresh_net_status(struct app_state *app) {
     } else {
         app->bat_pct = -1;
     }
-    if (read_sysfs_str("/sys/class/power_supply/battery/status", bbuf, sizeof(bbuf)) == 0) {
+    if (read_sysfs_str("/sys/class/power_supply/battery/status", bbuf, sizeof(bbuf)) == 0 ||
+        read_sysfs_str("/sys/class/power_supply/qcom-battery/status", bbuf, sizeof(bbuf)) == 0) {
         snprintf(app->bat_status, sizeof(app->bat_status), "%s", bbuf);
     } else {
         app->bat_status[0] = '\0';
@@ -2106,6 +2130,7 @@ static const struct ui_rect RC_TABS[5] = {
 };
 static const struct ui_rect RC_POWER_ANDROID = { 60, 380, 960, 120 };
 static const struct ui_rect RC_POWER_REBOOT = { 60, 540, 960, 120 };
+static const struct ui_rect RC_POWER_FASTBOOT = { 60, 700, 960, 120 };
 static const struct ui_rect RC_POWER_CONFIRM = { 60, 840, 450, 110 };
 static const struct ui_rect RC_POWER_CANCEL = { 570, 840, 450, 110 };
 
@@ -2793,8 +2818,10 @@ static void render_page_power(struct app_state *app) {
     struct drm_state *st = &app->drm;
     draw_text_clipped(st, 60, 245, "POWER", 4, COL_ACCENT, 960);
     if (app->power_confirm) {
-        draw_text_clipped(st, 60, 350, app->power_confirm == 1 ?
-            "Reboot to Android?" : "Restart the phone?", 4, COL_TEXT, 960);
+        const char *q = (app->power_confirm == 1) ? "Reboot to Android?" :
+                        (app->power_confirm == 3) ? "Reboot to Fastboot?" :
+                                                    "Restart the phone?";
+        draw_text_clipped(st, 60, 350, q, 4, COL_TEXT, 960);
         draw_text_clipped(st, 60, 430, "Unsaved work may be lost.", 3, COL_MUTED, 960);
         fill_round_rect(st, 60, 840, 450, 110, 16, COL_BTN_RED);
         draw_text_centered(st, 60, 840, 450, 110, "Confirm", 4, COL_TEXT);
@@ -2806,7 +2833,9 @@ static void render_page_power(struct app_state *app) {
     draw_text_centered(st, 60, 380, 960, 120, "Reboot to Android", 4, COL_TEXT);
     fill_round_rect(st, 60, 540, 960, 120, 16, COL_BTN_GRAY);
     draw_text_centered(st, 60, 540, 960, 120, "Reboot", 4, COL_TEXT);
-    draw_text_clipped(st, 60, 740, "Reboot uses the installed boot image.", 3, COL_MUTED, 960);
+    fill_round_rect(st, 60, 700, 960, 120, 16, 0xFFB45309);
+    draw_text_centered(st, 60, 700, 960, 120, "Reboot to Fastboot", 4, COL_TEXT);
+    draw_text_clipped(st, 60, 880, "Reboot uses the installed boot image.", 3, COL_MUTED, 960);
 }
 
 static void render_ui(struct app_state *app) {
@@ -2916,16 +2945,25 @@ static void handle_tap(struct app_state *app, int px, int py) {
             if (hit_rect(&RC_POWER_CANCEL, px, py)) {
                 app->power_confirm = 0;
             } else if (hit_rect(&RC_POWER_CONFIRM, px, py) && app->cmd_fd < 0) {
-                int android = app->power_confirm == 1;
+                int action = app->power_confirm;
                 app->power_confirm = 0;
-                start_cmd(app, android ? "Rebooting to Android" : "Rebooting",
-                    android ? "/usr/sbin/poco-reboot-android 2>&1" :
-                              "sync; /sbin/reboot 2>&1");
+                if (action == 3) {
+                    sync();
+                    syscall(SYS_reboot, 0xfee1dead, 672274793, 0xa1b2c3d4, "bootloader");
+                    start_cmd(app, "Rebooting to Fastboot", "sync; /sbin/reboot bootloader 2>&1");
+                } else {
+                    int android = (action == 1);
+                    start_cmd(app, android ? "Rebooting to Android" : "Rebooting",
+                        android ? "/usr/sbin/poco-reboot-android 2>&1" :
+                                  "sync; /sbin/reboot 2>&1");
+                }
             }
         } else if (hit_rect(&RC_POWER_ANDROID, px, py)) {
             app->power_confirm = 1;
         } else if (hit_rect(&RC_POWER_REBOOT, px, py)) {
             app->power_confirm = 2;
+        } else if (hit_rect(&RC_POWER_FASTBOOT, px, py)) {
+            app->power_confirm = 3;
         }
         app->dirty = 1;
         return;
