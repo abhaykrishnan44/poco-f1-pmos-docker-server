@@ -221,6 +221,11 @@ static void present_fb(struct drm_state *st) {
     }
 }
 
+static int uses_soft_dt2w(void) {
+    return access("/sys/bus/i2c/drivers/novatek-nvt-ts", F_OK) == 0 &&
+           access("/sys/bus/i2c/drivers/NVT-ts", F_OK) != 0;
+}
+
 static void set_display(struct drm_state *st, int on) {
     if (!st->fb_map || !st->backbuf) return;
     if (on) {
@@ -261,10 +266,17 @@ static void set_display(struct drm_state *st, int on) {
         snprintf(bl_bri, sizeof(bl_bri), "%s/brightness", bl_dir);
         write_sysfs(bl_bri, "0");
         write_sysfs(bl_pow, "4");
-        if (st->dpms_prop_id) {
-            drmModeConnectorSetProperty(st->fd, st->conn_id, st->dpms_prop_id, DRM_MODE_DPMS_OFF);
+        if (uses_soft_dt2w()) {
+            /* Mainline novatek-nvt-ts is devlinked to the DSI panel and has no
+             * hardware gesture_enable/KEY_WAKEUP support. Keep CRTC/DSI alive
+             * with a black framebuffer so double-tap events keep arriving. */
+            memset(st->fb_map, 0, st->size);
+        } else {
+            if (st->dpms_prop_id) {
+                drmModeConnectorSetProperty(st->fd, st->conn_id, st->dpms_prop_id, DRM_MODE_DPMS_OFF);
+            }
+            drmModeSetCrtc(st->fd, st->crtc_id, 0, 0, 0, NULL, 0, NULL);
         }
-        drmModeSetCrtc(st->fd, st->crtc_id, 0, 0, 0, NULL, 0, NULL);
         st->is_on = 0;
     }
 }
@@ -588,6 +600,9 @@ struct app_state {
     int raw_y;
     int tap_x;
     int tap_y;
+    uint64_t last_wake_tap_ms;
+    int last_wake_tap_x;
+    int last_wake_tap_y;
 
     /* Wi-Fi state */
     struct wifi_ap aps[MAX_APS];
@@ -1053,7 +1068,17 @@ static int run_sh_wait(const char *cmd) {
     return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
 }
 
+static int is_alpine_usb_subnet(void) {
+    char usb_ip[32] = {0};
+    read_iface_ipv4("usb0", usb_ip, sizeof(usb_ip));
+    return strncmp(usb_ip, "10.42.0.", 8) == 0;
+}
+
 static void apply_usb_failover(struct app_state *app, int enable) {
+    if (enable && !is_alpine_usb_subnet()) {
+        app->usb_failover = 0;
+        return;
+    }
     const char *ip = is_valid_ipv4(app->lan_ip_saved) ? app->lan_ip_saved : "192.168.1.5";
     char net24[32];
     snprintf(net24, sizeof(net24), "%s", ip);
@@ -1430,7 +1455,8 @@ static int set_wifi_radio(struct app_state *app, int enable, int check_gw) {
             app->dirty = 1;
             return -1;
         }
-        if (check_gw && run_sh_wait("ping -c 1 -W 1 -I usb0 10.42.0.1 >/dev/null 2>&1") != 0) {
+        int alpine_usb = is_alpine_usb_subnet();
+        if (alpine_usb && check_gw && run_sh_wait("ping -c 1 -W 1 -I usb0 10.42.0.1 >/dev/null 2>&1") != 0) {
             snprintf(app->status_line, sizeof(app->status_line),
                      "ERR USB carrier up, but router 10.42.0.1 not reachable over usb0");
             snprintf(app->cmd_status, sizeof(app->cmd_status), "%s", app->status_line);
@@ -1448,11 +1474,19 @@ static int set_wifi_radio(struct app_state *app, int enable, int check_gw) {
         if (f) { fputs("1\n", f); fclose(f); }
         do_disconnect(app);
         run_sh_wait("/sbin/ip link set wlan0 down 2>/dev/null || true");
-        apply_usb_failover(app, 1);
-        snprintf(app->status_line, sizeof(app->status_line),
-                 "Wi-Fi OFF - serving %s over USB (usb0 -> 10.42.0.1)", app->lan_ip_saved);
-        snprintf(app->cmd_status, sizeof(app->cmd_status),
-                 "OK Wi-Fi OFF - %s active over USB", app->lan_ip_saved);
+        if (alpine_usb) {
+            apply_usb_failover(app, 1);
+            snprintf(app->status_line, sizeof(app->status_line),
+                     "Wi-Fi OFF - serving %s over USB (usb0 -> 10.42.0.1)", app->lan_ip_saved);
+            snprintf(app->cmd_status, sizeof(app->cmd_status),
+                     "OK Wi-Fi OFF - %s active over USB", app->lan_ip_saved);
+        } else {
+            app->usb_failover = 0;
+            snprintf(app->status_line, sizeof(app->status_line),
+                     "Wi-Fi OFF (USB SSH on usb0)");
+            snprintf(app->cmd_status, sizeof(app->cmd_status),
+                     "OK Wi-Fi OFF");
+        }
         app->dirty = 1;
         return 0;
     } else {
@@ -4602,6 +4636,63 @@ int main(int argc, char **argv) {
                         set_display(&app.drm, 1);
                         app.last_activity_ms = now_ms();
                         app.dirty = 0;
+                    }
+                } else if (is_ts && !app.drm.is_on && uses_soft_dt2w()) {
+                    int wake_release = 0;
+                    if (ev.type == EV_ABS) {
+                        if (ev.code == ABS_MT_SLOT) {
+                            app.cur_slot = ev.value;
+                        } else if (ev.code == ABS_MT_TRACKING_ID) {
+                            if (ev.value >= 0 && app.active_slot < 0) {
+                                app.active_slot = app.cur_slot;
+                                app.touch_down = 1;
+                            } else if (ev.value < 0 && app.cur_slot == app.active_slot) {
+                                app.touch_down = 0;
+                                app.active_slot = -1;
+                                wake_release = 1;
+                            }
+                        } else if (ev.code == ABS_MT_POSITION_X &&
+                                   (app.active_slot < 0 || app.cur_slot == app.active_slot)) {
+                            app.raw_x = ev.value;
+                            app.tap_x = scale_coord(app.raw_x, &app.abs_x, app.drm.width);
+                        } else if (ev.code == ABS_MT_POSITION_Y &&
+                                   (app.active_slot < 0 || app.cur_slot == app.active_slot)) {
+                            app.raw_y = ev.value;
+                            app.tap_y = scale_coord(app.raw_y, &app.abs_y, app.drm.height);
+                        }
+                    } else if (ev.type == EV_KEY && ev.code == BTN_TOUCH) {
+                        if (ev.value == 1) {
+                            app.touch_down = 1;
+                            app.tap_x = scale_coord(app.raw_x, &app.abs_x, app.drm.width);
+                            app.tap_y = scale_coord(app.raw_y, &app.abs_y, app.drm.height);
+                        } else if (ev.value == 0 && app.touch_down) {
+                            app.touch_down = 0;
+                            app.active_slot = -1;
+                            wake_release = 1;
+                        }
+                    }
+                    if (wake_release) {
+                        uint64_t wt = now_ms();
+                        int dx = app.tap_x - app.last_wake_tap_x;
+                        int dy = app.tap_y - app.last_wake_tap_y;
+                        if (app.last_wake_tap_ms != 0 &&
+                            (wt - app.last_wake_tap_ms) <= 500 &&
+                            (dx * dx + dy * dy) <= (220 * 220)) {
+                            app.last_wake_tap_ms = 0;
+                            refresh_net_status(&app);
+                            refresh_sys_stats(&app);
+                            if (app.page == PAGE_DOCKER || app.page == PAGE_HA) {
+                                start_dkr_poll(&app);
+                            }
+                            render_ui(&app);
+                            set_display(&app.drm, 1);
+                            app.last_activity_ms = now_ms();
+                            app.dirty = 0;
+                        } else {
+                            app.last_wake_tap_ms = wt;
+                            app.last_wake_tap_x = app.tap_x;
+                            app.last_wake_tap_y = app.tap_y;
+                        }
                     }
                 } else if (is_ts && app.drm.is_on) {
                     if (ev.type == EV_ABS) {

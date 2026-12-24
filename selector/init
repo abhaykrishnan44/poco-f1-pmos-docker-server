@@ -40,6 +40,25 @@ for attempt in $(seq 1 40); do
     mdev -s
     sleep 1
 done
+boot_pmos() {
+    [ -b "$bootdev" ] || return 1
+    pmos_img=/sd/poco-f1-pmos/pmos-sd-boot.img
+    pmos_sha_file=/sd/poco-f1-pmos/pmos-sd-boot.sha256
+    [ -f "$pmos_img" ] && [ -f "$pmos_sha_file" ] || return 1
+    pmos_sha=$(awk '{print $1}' "$pmos_sha_file")
+    [ -n "$pmos_sha" ] || return 1
+    [ "$(sha256sum "$pmos_img" | awk '{print $1}')" = "$pmos_sha" ] || return 1
+    pmos_sz=$(wc -c < "$pmos_img" | tr -d ' ')
+    [ "$pmos_sz" -gt 1048576 ] && [ "$pmos_sz" -le 67108864 ] || return 1
+    dd if="$bootdev" bs=4096 count=1 2>/dev/null | tr '\000' '\n' | grep -q 'poco_ncm_selector=1' || return 1
+    kernel=$(dd if="$bootdev" bs=4096 skip=1 count=256 2>/dev/null | sha256sum | awk '{print $1}')
+    [ "$kernel" = 3bcd32acb87519b1bfd0c239cdb9360437c829dbb9f6bfdaa38d0b4cec1e1d51 ] || return 1
+    dd if="$pmos_img" of="$bootdev" bs=1048576 conv=fsync && sync || return 1
+    pmos_blocks=$(( (pmos_sz + 4095) / 4096 ))
+    actual_pmos=$(dd if="$bootdev" bs=4096 count="$pmos_blocks" 2>/dev/null | sha256sum | awk '{print $1}')
+    [ "$actual_pmos" = "$pmos_sha" ] || return 1
+    reboot -f
+}
 # Read-only until the user chooses Alpine.
 mount -t exfat -o ro,noatime /dev/mmcblk0p2 /sd || {
     echo "SD unavailable; restoring Android." > /dev/kmsg
@@ -48,6 +67,12 @@ mount -t exfat -o ro,noatime /dev/mmcblk0p2 /sd || {
     reboot -f
     while true; do sleep 30; done
 }
+if [ "$choice" = 20 ]; then
+    echo "Switching boot partition to postmarketOS..." > /dev/kmsg
+    boot_pmos
+    echo "postmarketOS boot switch failed; continuing to Alpine." > /dev/kmsg
+    sleep 3
+fi
 if mount -o remount,rw,noatime /sd &&
    mount -t ext4 -o loop,rw,noatime /sd/poco-f1-alpine/rootfs.ext4 /newroot; then
     mkdir -p /newroot/dev /newroot/proc /newroot/sys /newroot/mnt/poco-sd
