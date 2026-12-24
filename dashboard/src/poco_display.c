@@ -764,8 +764,8 @@ static void read_iface_ipv4(const char *ifname, char *out, size_t out_sz) {
     close(s);
 }
 
-#define CHG_LIMIT_MIN 70
-#define CHG_LIMIT_MAX 80
+#define CHG_LIMIT_MIN 50
+#define CHG_LIMIT_MAX 66
 
 static void read_connected_ssid_once(char *out, size_t out_sz) {
     out[0] = '\0';
@@ -2525,7 +2525,7 @@ static void render_page_stats(struct app_state *app) {
     draw_text_clipped(st, 62, 442, line, 3, COL_MUTED, 956);
 
     snprintf(line, sizeof(line), "Charge control: %s",
-             app->charge_limited ? "BYPASS 100mA (coast to 70%)" : "CHARGING (cap at 80%)");
+             app->charge_limited ? "BYPASS 100mA (coast to 50%)" : "CHARGING (cap at 66%)");
     draw_text_clipped(st, 62, 484, line, 3, app->charge_limited ? COL_GREEN : COL_ACCENT, 956);
 
     /* Card 2: System Hardware & OS */
