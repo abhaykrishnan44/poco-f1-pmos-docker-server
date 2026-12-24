@@ -2165,6 +2165,7 @@ static const struct ui_rect RC_TABS[5] = {
 static const struct ui_rect RC_POWER_ANDROID = { 60, 380, 960, 120 };
 static const struct ui_rect RC_POWER_REBOOT = { 60, 540, 960, 120 };
 static const struct ui_rect RC_POWER_FASTBOOT = { 60, 700, 960, 120 };
+static const struct ui_rect RC_POWER_SELECTOR = { 60, 860, 960, 120 };
 static const struct ui_rect RC_POWER_CONFIRM = { 60, 840, 450, 110 };
 static const struct ui_rect RC_POWER_CANCEL = { 570, 840, 450, 110 };
 
@@ -2854,6 +2855,7 @@ static void render_page_power(struct app_state *app) {
     if (app->power_confirm) {
         const char *q = (app->power_confirm == 1) ? "Reboot to Android?" :
                         (app->power_confirm == 3) ? "Reboot to Fastboot?" :
+                        (app->power_confirm == 4) ? "Reboot to Boot Menu?" :
                                                     "Restart the phone?";
         draw_text_clipped(st, 60, 350, q, 4, COL_TEXT, 960);
         draw_text_clipped(st, 60, 430, "Unsaved work may be lost.", 3, COL_MUTED, 960);
@@ -2869,7 +2871,9 @@ static void render_page_power(struct app_state *app) {
     draw_text_centered(st, 60, 540, 960, 120, "Reboot", 4, COL_TEXT);
     fill_round_rect(st, 60, 700, 960, 120, 16, 0xFFB45309);
     draw_text_centered(st, 60, 700, 960, 120, "Reboot to Fastboot", 4, COL_TEXT);
-    draw_text_clipped(st, 60, 880, "Reboot uses the installed boot image.", 3, COL_MUTED, 960);
+    fill_round_rect(st, 60, 860, 960, 120, 16, COL_BTN_GREEN);
+    draw_text_centered(st, 60, 860, 960, 120, "Boot Menu (Selector)", 4, COL_TEXT);
+    draw_text_clipped(st, 60, 1040, "Reboot uses the installed boot image.", 3, COL_MUTED, 960);
 }
 
 static void render_ui(struct app_state *app) {
@@ -2985,6 +2989,15 @@ static void handle_tap(struct app_state *app, int px, int py) {
                     sync();
                     syscall(SYS_reboot, 0xfee1dead, 672274793, 0xa1b2c3d4, "bootloader");
                     start_cmd(app, "Rebooting to Fastboot", "sync; /sbin/reboot bootloader 2>&1");
+                } else if (action == 4) {
+                    start_cmd(app, "Switching to Boot Menu",
+                        "IMG=/mnt/poco-sd/poco-f1-alpine/selector_3opt.img; "
+                        "BOOT=/dev/disk/by-partlabel/boot; "
+                        "[ -f \"$IMG\" ] && [ \"$(wc -c < \"$IMG\" | tr -d ' ')\" = 67108864 ] || { echo 'ERR selector_3opt.img missing'; exit 1; }; "
+                        "EXP=$(sha256sum \"$IMG\" | awk '{print $1}'); "
+                        "CUR=$(sha256sum \"$BOOT\" | awk '{print $1}'); "
+                        "if [ \"$CUR\" != \"$EXP\" ]; then dd if=\"$IMG\" of=\"$BOOT\" bs=1048576 conv=fsync && sync && [ \"$(sha256sum \"$BOOT\" | awk '{print $1}')\" = \"$EXP\" ] || { echo 'ERR selector flash failed'; exit 1; }; fi; "
+                        "sync; /sbin/reboot 2>&1");
                 } else {
                     int android = (action == 1);
                     start_cmd(app, android ? "Rebooting to Android" : "Rebooting",
@@ -2998,6 +3011,8 @@ static void handle_tap(struct app_state *app, int px, int py) {
             app->power_confirm = 2;
         } else if (hit_rect(&RC_POWER_FASTBOOT, px, py)) {
             app->power_confirm = 3;
+        } else if (hit_rect(&RC_POWER_SELECTOR, px, py)) {
+            app->power_confirm = 4;
         }
         app->dirty = 1;
         return;
