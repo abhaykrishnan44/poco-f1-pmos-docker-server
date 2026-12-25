@@ -4154,8 +4154,7 @@ static void load_or_init_web_auth(struct app_state *app) {
     if (load_web_auth_from(WEB_AUTH_FALLBACK, app) == 0) return;
     snprintf(app->web_user, sizeof(app->web_user), "admin");
     rand_hex(app->web_salt, 16);
-    char initial[33];
-    rand_hex(initial, 16);
+    const char *initial = "12345";
     hash_password(app->web_salt, initial, app->web_hash);
     if (save_web_auth(app) == 0) {
         int fd = open("/var/lib/poco/initial-web-password", O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -4164,7 +4163,6 @@ static void load_or_init_web_auth(struct app_state *app) {
             close(fd);
         }
     }
-    memset(initial, 0, sizeof(initial));
 }
 
 static int web_extract_sid(const char *hdr_start, const char *hdr_end, char sid_out[65]) {

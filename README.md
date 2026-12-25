@@ -18,17 +18,29 @@ Choose whichever setup fits your phone:
 
 ---
 
+## Easiest Method: One-ZIP Interactive TWRP Installer (Recommended for Beginners)
+
+Download **`poco-f1-pmos-installer-twrp.zip`** from [GitHub Releases (`v2.2-pmos`)](https://github.com/abhaykrishnan44/poco-f1-postmarketos-dualboot/releases/latest) — **no computer commands needed**:
+
+1. Copy **`poco-f1-pmos-installer-twrp.zip`** to your POCO F1 (or microSD card).
+2. Boot into **TWRP** (**Power + Volume Up**), tap **Install**, select `poco-f1-pmos-installer-twrp.zip`, and swipe to flash.
+3. Choose your install mode with the **Volume buttons** when prompted:
+   - **Volume UP** → **Dual Boot (microSD card, keeps Android intact)** — automatically backs up your Android `boot.img`, partitions & formats the microSD card, installs postmarketOS, and flashes the 5-second boot menu.
+   - **Volume DOWN** → **Single Boot (internal storage, WIPES Android data)** — formats `cache` (`/boot`) & `userdata` (`/`), installs postmarketOS, and flashes the logo-free single-boot image.
+   *(Both modes ask you to press **Volume UP** to confirm before erasing anything — press **Volume DOWN** to cancel safely.)*
+4. Reboot. Connect Wi-Fi on the touchscreen **Wi-Fi** tab and open the web dashboard at `http://<phone-ip>/`:
+   - **Default login:** username **`admin`**, password **`12345`** *(change it under **Stats → Account** after your first login!)*
+
+---
+
 ## Downloads (from [GitHub Releases](https://github.com/abhaykrishnan44/poco-f1-postmarketos-dualboot/releases/latest))
 
 All release assets are **secret-free** (no SSH keys, no Wi-Fi passwords, no Android boot backups, no personal data):
 
-- `poco-f1-nura-v26.12-debloated.zip` — sanitized, pre-debloated Nura `v26.12` rootfs + `/boot` (`tar.zst`) with `poco_display`, Docker, `nftables`, stable MAC, and `fastrpc`/`slpi` fixes already installed
-- `poco-f1-pmos-boot-single-logo-free.img` — Fastboot-flashable logo-free `7.1` boot image (single boot)
-- `poco-f1-pmos-boot-single-twrp.zip` — TWRP-flashable ZIP wrapping the single-boot image (checks codename `beryllium` + SHA-256 read-back)
-- `poco-f1-pmos-dashboard-arm64` — standalone prebuilt `poco_display` binary
-- `poco-f1-pmos-boot-menu-arm64` — standalone prebuilt 2-option DRM boot menu (for dual boot)
-- `poco-f1-pmos-setup.sh` — one-shot setup script (also usable on a stock postmarketOS image)
+- `poco-f1-pmos-installer-twrp.zip` — **all-in-one interactive TWRP installer** (Dual Boot + Single Boot, volume-button chooser, debloated Nura `v26.12` + `poco_display` included)
+- `poco-f1-pmos-dashboard-arm64` — standalone prebuilt `poco_display` binary (default login `admin` / `12345`)
 - `SHA256SUMS.txt` — checksums for every file
+- *(Older manual assets from `v2.1-pmos`: `poco-f1-nura-v26.12-debloated.zip`, `poco-f1-pmos-boot-single-logo-free.img`, `poco-f1-pmos-boot-single-twrp.zip`, `poco-f1-pmos-boot-menu-arm64`, `poco-f1-pmos-setup.sh`)*
 
 ---
 

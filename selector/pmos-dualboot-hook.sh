@@ -5,7 +5,11 @@ if [ -x /usr/bin/poco-boot-menu ] && [ -e /dev/dri/card0 ]; then
     choice=$?
     if [ "$choice" = 10 ]; then
         IMG=/sysroot/var/lib/poco/android_boot.img
+        SHA_FILE=/sysroot/var/lib/poco/android_boot.sha256
         EXPECTED=2a67f16029a83aba7a629914fc1ed6adc0d8cb06f688828fe46b85942aa596c7
+        if [ -f "$SHA_FILE" ]; then
+            EXPECTED=$(awk '{print $1}' "$SHA_FILE")
+        fi
         BOOTDEV=
         for e in /sys/class/block/*/uevent; do
             if grep -q '^PARTNAME=boot$' "$e"; then
