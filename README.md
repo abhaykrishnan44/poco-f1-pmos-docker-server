@@ -1,90 +1,137 @@
 # POCO F1 postmarketOS dual boot (Docker + touch dashboard)
 
-Run **postmarketOS / Nura `v26.12` (`7.1.0-rc1-sdm845`, systemd, cgroup v2)** on your POCO F1 (`beryllium`, Tianma panel / `nt36672a-ts`) as a cool, quiet home server for **Docker, Home Assistant, Kavita/manga/anime readers, and Portainer** — either:
+Run a debloated **postmarketOS / Nura `v26.12` (`7.1.0-rc1-sdm845`, systemd, cgroup v2)** Linux server on your **POCO F1 (`beryllium`, Tianma panel / `nt36672a-ts`)** for Docker, Home Assistant, Kavita/manga/anime readers, and Portainer.
 
-- **Single boot (internal storage — NO Android, NO SD card)** — easiest for a dedicated server.
-- **Dual boot with Android 12 (dedicated microSD card)** — keeps Android data untouched with a 5-second touch/volume boot menu (`postmarketOS` default, **zero flash writes** on normal boots).
+Choose whichever setup fits your phone:
 
-### Key features
-- **Fast cold boot:** **`15.65 s`** native (`4.59 s` kernel + `11.06 s` userspace; ~`20–25 s` with 5 s dual-boot menu).
-- **Modern Docker stack:** `docker 29.10.2`, `overlayfs`, **`cgroup v2`**, `systemd`, `nftables`, **zero warnings**, native `ath10k` Wi-Fi with deterministic MAC (`10-poco-stable-mac.conf`).
-- **Touch & web dashboard (`poco_display`):** Wi-Fi scan/toggle (last 2 SSIDs auto-connect via NetworkManager), stats/thermals, Docker manager, software **double-tap to wake**, **`50–66%` bypass charge limit** (`pmi8998-charger/current_max`), **Reboot to Android**, **Reboot**, **Reboot to Fastboot**, and **Power Off**.
-- **Cool & quiet idle:** `plymouth` splash & penguin logo stripped, `qcom,fastrpc` blacklisted, `slpi` watchdog stopped → **`98%` idle CPU**, **`~361 MiB` RAM used / `4.86 GiB` available**.
+| Mode | Where Linux lives | Keeps Android? | Needs microSD? | Boot time |
+|---|---|---|---|---|
+| **Option 1: Single Boot** | Internal storage (`userdata`) | No (replaces Android data) | No | ~`15 s` |
+| **Option 2: Dual Boot** | Dedicated microSD card (`ext2` + `ext4`) | Yes (5 s boot menu, default Linux) | Yes (`16–32 GB+`) | ~`15–25 s` |
 
-> **Warning:** Unlocking the bootloader and flashing partitions can erase data or brick a device if done on the wrong model. Only use on a POCO F1 (`beryllium`) with an unlocked bootloader. Always back up your data and keep a copy of your Android `boot.img` before modifying partitions.
+### Highlights
+- **Pre-debloated Nura `v26.12` image:** 560+ unused desktop/phone packages removed, `plymouth` splash & Linux penguin logo stripped, `qcom,fastrpc` blacklisted, `slpi` watchdog stopped → **`98%` idle CPU**, **`~360 MiB` RAM used / `4.8 GiB` available**.
+- **Modern Docker stack:** `docker 29.x`, `overlayfs`, **`cgroup v2`**, `systemd`, `nftables` (ports `80`/`8080` open over Wi-Fi), native `ath10k` Wi-Fi with deterministic MAC.
+- **Built-in touch & web dashboard (`poco_display`):** Wi-Fi scan/toggle (auto-connects last 2 SSIDs via NetworkManager), stats/thermals, Docker manager, software **double-tap to wake**, **`50–66%` bypass charge limit**, **Reboot to Android**, **Reboot**, **Reboot to Fastboot**, and **Power Off**.
+
+> **Safety warning:** Unlocking the bootloader and flashing partitions can erase data or make a device unbootable if done on the wrong model. Confirm your device is a **POCO F1 (`beryllium`)** with an unlocked bootloader, and **back up any important data** before starting.
 
 ---
 
-## Beginner Quick-Start Guide
+## Downloads (from [GitHub Releases](https://github.com/abhaykrishnan44/poco-f1-postmarketos-dualboot/releases/latest))
+
+All release assets are **secret-free** (no SSH keys, no Wi-Fi passwords, no Android boot backups, no personal data):
+
+- `poco-f1-nura-v26.12-debloated.zip` — sanitized, pre-debloated Nura `v26.12` rootfs + `/boot` (`tar.zst`) with `poco_display`, Docker, `nftables`, stable MAC, and `fastrpc`/`slpi` fixes already installed
+- `poco-f1-pmos-boot-single-logo-free.img` — Fastboot-flashable logo-free `7.1` boot image (single boot)
+- `poco-f1-pmos-boot-single-twrp.zip` — TWRP-flashable ZIP wrapping the single-boot image (checks codename `beryllium` + SHA-256 read-back)
+- `poco-f1-pmos-dashboard-arm64` — standalone prebuilt `poco_display` binary
+- `poco-f1-pmos-boot-menu-arm64` — standalone prebuilt 2-option DRM boot menu (for dual boot)
+- `poco-f1-pmos-setup.sh` — one-shot setup script (also usable on a stock postmarketOS image)
+- `SHA256SUMS.txt` — checksums for every file
+
+---
+
+## Option 1: Single Boot (No Android, No SD Card)
+
+Best if you want a dedicated, always-on POCO F1 home server using internal storage.
 
 ### What you need
-1. **POCO F1 (`beryllium`)** with an **unlocked bootloader** (and **Fastboot** / `platform-tools` installed on your computer).
-   - Check in Fastboot mode (hold **Power + Volume Down**):
-     ```sh
-     fastboot devices
-     ```
-2. **Download the latest release assets** from [GitHub Releases (`v2.1-pmos`)](https://github.com/abhaykrishnan44/poco-f1-postmarketos-dualboot/releases/latest):
-   - `poco-f1-pmos-boot-single-logo-free.img` — clean, logo-free postmarketOS `7.1` boot image (**no SSH keys, no personal data**)
-   - `poco-f1-pmos-boot-single-twrp.zip` — same image packed as a **TWRP-flashable ZIP** (with `beryllium` check + SHA-256 verification)
-   - `poco-f1-pmos-dashboard-arm64` — prebuilt `poco_display` touch & web dashboard binary
-   - `poco-f1-pmos-boot-menu-arm64` — prebuilt 2-option DRM boot menu binary (for dual boot)
-   - `poco-f1-pmos-setup.sh` — one-shot setup script (Docker, `nftables`, stable MAC, `fastrpc`/`slpi` fix, `50–66%` charge limit, optional Portainer Agent)
-3. **Download the official postmarketOS / Nura `v26.12` rootfs image** for `xiaomi-beryllium`:
-   - `https://images.nura.eco/bpo/v26.12/xiaomi-beryllium/sxmo-de-sway/20261214-0043/`
-   - Extract `20261214-0043-nura-v26.12-sxmo-de-sway-xiaomi-beryllium-tianma.img.xz` (gives you the `.img` file).
+- **POCO F1 (`beryllium`)** with an **unlocked bootloader**
+- **Computer** (Windows / macOS / Linux) with **Android Platform Tools (`fastboot`)** and **SSH**
+- **USB data cable** (charge-only cables will not work)
+- Downloaded files from Releases:
+  - `poco-f1-pmos-boot-single-logo-free.img` (or `poco-f1-pmos-boot-single-twrp.zip` for TWRP)
+  - `poco-f1-nura-v26.12-debloated.zip` *(or the official Nura `v26.12` `.img.xz` rootfs image)*
 
----
+> **Backup note:** Flashing `userdata` erases all Android user data on internal storage. Back up photos/files first.
 
-### Option A: Single Boot (NO Android, NO SD card — easiest!)
-
-This installs postmarketOS onto your phone's **internal storage (`userdata`)**. Android's personal data will be erased, so **back up first**.
-
-1. Put the phone in **Fastboot** mode (hold **Power + Volume Down**).
-2. Flash the logo-free boot image **or** use TWRP:
-   - **Via Fastboot (recommended):**
-     ```sh
-     fastboot flash boot poco-f1-pmos-boot-single-logo-free.img
-     fastboot flash userdata 20261214-0043-nura-v26.12-sxmo-de-sway-xiaomi-beryllium-tianma.img
-     fastboot reboot
-     ```
-   - **Via TWRP (for the boot image):**
-     Copy `poco-f1-pmos-boot-single-twrp.zip` to the phone, tap **Install**, and swipe to flash. *(Still flash `userdata` via Fastboot as above on first install.)*
-3. Plug the phone into your computer with USB, wait ~20 seconds, and connect via SSH:
+### Step-by-step install (Fastboot)
+1. **Verify Fastboot sees your phone:**
+   Hold **Power + Volume Down** until **FASTBOOT** appears, plug into USB, and run:
+   ```sh
+   fastboot devices
+   ```
+2. **Download the official Nura `v26.12` rootfs image** (for a quick raw `fastboot flash userdata`):
+   - From `https://images.nura.eco/bpo/v26.12/xiaomi-beryllium/sxmo-de-sway/20261214-0043/`
+   - Extract `20261214-0043-nura-v26.12-sxmo-de-sway-xiaomi-beryllium-tianma.img.xz` to get the `.img` file.
+3. **Flash the boot image and rootfs:**
+   ```sh
+   fastboot flash boot poco-f1-pmos-boot-single-logo-free.img
+   fastboot flash userdata 20261214-0043-nura-v26.12-sxmo-de-sway-xiaomi-beryllium-tianma.img
+   fastboot reboot
+   ```
+   *(If you prefer **TWRP** for the boot image: copy `poco-f1-pmos-boot-single-twrp.zip` to the phone, tap **Install**, and swipe to flash. Still flash `userdata` via Fastboot once.)*
+4. **Wait ~20 seconds and connect via USB SSH:**
    ```sh
    ssh user@172.16.42.1
    ```
-   *(On the first official boot, you can also enable root SSH or use `sudo`.)*
-4. Copy `poco-f1-pmos-dashboard-arm64` and `poco-f1-pmos-setup.sh` to the phone and run the one-shot setup:
+5. **Install the dashboard and apply all server tweaks in one command:**
+   Copy `poco-f1-pmos-dashboard-arm64` and `poco-f1-pmos-setup.sh` to the phone (using `scp`), then run:
    ```sh
    sudo mv poco-f1-pmos-dashboard-arm64 /usr/bin/poco_display
    sudo chmod 755 /usr/bin/poco_display
-   sudo sh poco-f1-pmos-setup.sh --debloat --install-portainer-agent
+   sudo sh poco-f1-pmos-setup.sh --debloat
    sudo reboot
    ```
-   - Optional: omit `--install-portainer-agent` if you don't use Portainer.
-   - After reboot, connect Wi-Fi on the phone screen (or via `nmcli dev wifi connect "YOUR_WIFI" password "YOUR_PASS"`).
-   - Open the web dashboard at `http://<phone-ip>/` (initial password is in `/var/lib/poco/initial-web-password`).
+   *(Add `--install-portainer-agent` if you want Portainer Agent running on port `9001`.)*
 
-> **Tip:** To return to Android later from single boot, flash your original Android ROM/boot image via Fastboot.
+### After first boot (Option 1)
+- Connect Wi-Fi on the touchscreen **Wi-Fi** tab (or run `nmcli dev wifi connect "YOUR_WIFI" password "YOUR_PASS"`).
+- Open the web dashboard at `http://<phone-ip>/` (or `:8080`). Initial password is saved in `/var/lib/poco/initial-web-password`.
+- To go back to Android later, flash an official Android ROM/boot image via Fastboot.
 
 ---
 
-### Option B: Dual Boot with Android 12 (dedicated microSD card)
+## Option 2: Dual Boot with Android (Dedicated microSD Card)
 
-This keeps Android untouched on internal storage and runs postmarketOS natively off your **microSD card** (`GPT`: `512 MiB` `ext2` `/boot` + remaining space `ext4` `/`).
+Best if you want to keep Android intact on internal storage and boot postmarketOS natively off a microSD card, with a **5-second touch/volume boot menu** that defaults to postmarketOS with **zero flash writes** to `boot` on normal boots.
 
-1. **Back up** everything on your microSD card and keep a verified copy of your rooted Android `64 MiB` `boot` image (`android_boot.img`).
-2. **Partition & format the microSD card** (on a Linux/card reader or via `pmos-rescue-boot.img` telnet shell):
+### What you need
+- **POCO F1 (`beryllium`)** with an **unlocked bootloader** and **rooted Android** (Magisk recommended)
+- **Verified backup of your Android `64 MiB` `boot` partition** (`android_boot.img`) — keep one copy on your computer!
+- **Dedicated microSD card** (`16 GB` minimum, `32 GB+` recommended) — **all existing files on the card will be erased**
+- **Computer** with `fastboot`, `ssh`, `python3`, `cpio`, `zstd`, and a **microSD card reader** (or Linux tools to partition/extract)
+- **USB data cable**
+- Downloaded files from Releases:
+  - `poco-f1-nura-v26.12-debloated.zip`
+  - `poco-f1-pmos-boot-menu-arm64`
+  - Official Nura `v26.12` `boot.img` (from the link in Option 1, used as input to pack the dual-boot menu image)
+
+### Step-by-step install
+1. **Back up everything on your microSD card** to your computer, and confirm you have a working `android_boot.img` (`64 MiB`) saved off-device.
+2. **Partition and format the microSD card** (replace `/dev/sdX` with your card reader device — double-check with `lsblk` first!):
    ```sh
-   parted -s /dev/mmcblk0 mklabel gpt
-   parted -s -a optimal /dev/mmcblk0 mkpart pmOS_boot ext2 1MiB 513MiB
-   parted -s -a optimal /dev/mmcblk0 mkpart pmOS_root ext4 513MiB 100%
-   mkfs.ext2 -F -L pmOS_boot -U 952d6053-a3a7-4a52-85a7-98c5c25734e5 /dev/mmcblk0p1
-   mkfs.ext4 -F -L pmOS_root -U 806f3de1-29b4-4b67-93e1-460d5f262db7 /dev/mmcblk0p2
+   sudo parted -s /dev/sdX mklabel gpt
+   sudo parted -s -a optimal /dev/sdX mkpart pmOS_boot ext2 1MiB 513MiB
+   sudo parted -s -a optimal /dev/sdX mkpart pmOS_root ext4 513MiB 100%
+   sudo mkfs.ext2 -F -L pmOS_boot -U 952d6053-a3a7-4a52-85a7-98c5c25734e5 /dev/sdX1
+   sudo mkfs.ext4 -F -L pmOS_root -U 806f3de1-29b4-4b67-93e1-460d5f262db7 /dev/sdX2
    ```
-   Using those exact UUIDs lets postmarketOS mount `/boot` and `/` directly with **zero loop/exFAT overhead**.
-3. Copy the contents of the official `pmos_boot` and `pmos_root` partitions into `mmcblk0p1` and `mmcblk0p2`, install your SSH public key in `/root/.ssh/authorized_keys`, and enable `sshd`.
-4. Build the **dual-boot menu** `boot.img` using the included script (never embeds your private Android backup — reads it from `/var/lib/poco/android_boot.img` at boot):
+   Using those exact UUIDs lets postmarketOS mount `/boot` and `/` directly with **no exFAT or loop-image overhead**.
+3. **Extract the pre-debloated Nura `v26.12` image onto the card:**
+   ```sh
+   unzip poco-f1-nura-v26.12-debloated.zip
+   sudo mkdir -p /mnt/pmos_boot /mnt/pmos_root
+   sudo mount /dev/sdX1 /mnt/pmos_boot
+   sudo mount /dev/sdX2 /mnt/pmos_root
+   sudo zstd -dc nura-v26.12-debloated-boot.tar.zst | sudo tar --numeric-owner -C /mnt/pmos_boot -xf -
+   sudo zstd -dc nura-v26.12-debloated-rootfs.tar.zst | sudo tar --numeric-owner -C /mnt/pmos_root -xf -
+   ```
+4. **Add your SSH public key and your Android boot backup** before unmounting:
+   ```sh
+   sudo mkdir -p /mnt/pmos_root/root/.ssh
+   sudo cp ~/.ssh/id_ed25519.pub /mnt/pmos_root/root/.ssh/authorized_keys
+   sudo chmod 700 /mnt/pmos_root/root/.ssh
+   sudo chmod 600 /mnt/pmos_root/root/.ssh/authorized_keys
+
+   sudo mkdir -p /mnt/pmos_root/var/lib/poco
+   sudo cp /path/to/your/android_boot.img /mnt/pmos_root/var/lib/poco/android_boot.img
+   sudo sync
+   sudo umount /mnt/pmos_boot /mnt/pmos_root
+   ```
+   *(If you use the boot menu's **Android** button or the dashboard's **Reboot to Android** button, update `EXPECTED=` in `selector/pmos-dualboot-hook.sh` and `/usr/sbin/poco-reboot-android` to match your own `android_boot.img` SHA-256!)*
+5. **Build the dual-boot menu `boot.img`** (clone this repo first):
    ```sh
    bash scripts/build-pmos-boot-img.sh \
      --boot /path/to/official-boot.img \
@@ -92,56 +139,51 @@ This keeps Android untouched on internal storage and runs postmarketOS natively 
      --menu-bin /path/to/poco-f1-pmos-boot-menu-arm64 \
      --output local/pmos-dualboot.img
    ```
-   - Optional: wrap it into a TWRP-flashable ZIP with:
-     ```sh
-     bash scripts/build-twrp-zip.sh local/pmos-dualboot.img local/poco-f1-pmos-dualboot-twrp.zip
-     ```
-5. Flash via Fastboot (or TWRP):
+   *(Optional: wrap into a TWRP-flashable ZIP with `bash scripts/build-twrp-zip.sh local/pmos-dualboot.img local/poco-f1-pmos-dualboot-twrp.zip`.)*
+6. **Insert the microSD card, enter Fastboot (`Power + Volume Down`), and flash:**
    ```sh
    fastboot flash boot local/pmos-dualboot.img
    fastboot reboot
    ```
-6. Run `setup-pmos.sh` as in **Option A step 4**, and copy your verified `android_boot.img` to `/var/lib/poco/android_boot.img` on the phone (so both the boot menu and the dashboard **Reboot to Android** button can restore Android).
+
+### After first boot (Option 2)
+- At boot, the **POCO Boot Manager** waits 5 seconds:
+  - **Timeout / `postmarketOS` / `Volume Up`:** boots straight into postmarketOS (**zero flash writes**).
+  - **`Android` / `Volume Down`:** verifies and flashes `/var/lib/poco/android_boot.img`, then reboots into Android.
+- Connect via USB SSH (`ssh root@172.16.42.1`).
+- Connect Wi-Fi on the touchscreen **Wi-Fi** tab (auto-connects last 2 SSIDs via NetworkManager).
+- Open the web dashboard at `http://<phone-ip>/` or `:8080` (initial password generated in `/var/lib/poco/initial-web-password`).
+- Optional: run `docker run -d -p 9001:9001 --name portainer_agent --restart=always -v /var/run/docker.sock:/var/run/docker.sock -v /var/lib/docker/volumes:/var/lib/docker/volumes -v /:/host portainer/agent:latest` to manage it from Portainer.
+- **Returning from Android:** hold **Power + Volume Down** for Fastboot and flash `local/pmos-dualboot.img` (or update your Magisk re-arm script to re-arm `pmos-dualboot.img`).
 
 ---
 
-## Daily use & controls
+## Daily controls & troubleshooting
 
-- **Boot menu (dual boot mode):** waits 5 seconds.
-  - **Timeout / `postmarketOS` / `Volume Up`:** boots straight into postmarketOS (**zero flash writes**).
-  - **`Android` / `Volume Down`:** verifies `/var/lib/poco/android_boot.img` and flashes it to `boot`, then reboots into Android.
-- **Dashboard (`poco_display`):**
-  - **Wi-Fi tab:** scan, connect, toggle Wi-Fi On/Off, auto-connect last 2 SSIDs (via NetworkManager).
-  - **Stats tab:** battery voltage/current/temp, **`50–66%` bypass charge limit** status, CPU/RAM/storage/thermals.
-  - **Docker / Containers tabs:** start/stop/restart containers, view images and LAN URLs.
-  - **Power tab:** **Reboot to Android**, **Reboot**, **Reboot to Fastboot**, **Power Off**.
-  - **Wake screen:** double-tap anywhere (software DT2W) or press **Power**.
-- **Access:**
-  - USB SSH: `ssh root@172.16.42.1`
-  - Web dashboard: `http://<phone-ip>/` or `:8080` (default password in `/var/lib/poco/initial-web-password`)
-  - Portainer Agent (if enabled): `https://<phone-ip>:9001`
+- **Screen wake:** double-tap anywhere (software DT2W) or press **Power**.
+- **Power page:** **Reboot to Android**, **Reboot**, **Reboot to Fastboot**, **Power Off**.
+- **Battery protection:** automatically caps `pmi8998-charger/current_max` to `100 mA` at `>= 66%` and resumes `1500 mA` at `<= 50%` (USB stays online).
+- **Dashboard not loading over Wi-Fi?** Check `/etc/nftables.d/52_poco_dash.nft` exists and `systemctl status nftables`.
+- **Emergency recovery:** hold **Power + Volume Down** for Fastboot and flash your verified `boot.img`.
 
 ---
 
 ## Building from source (advanced)
 
 ```sh
-# 1. Build touchscreen & web dashboard (requires Docker)
+# Build touchscreen & web dashboard (requires Docker)
 docker build --target dashboard -o type=local,dest=local/db_out -f Dockerfile .
 
-# 2. Build clean single-boot image (strips plymouth + penguin logo)
-bash scripts/build-pmos-boot-img.sh \
-  --boot /path/to/official-boot.img \
-  --mode single \
-  --output local/pmos-singleboot.img
+# Build clean logo-free single-boot image
+bash scripts/build-pmos-boot-img.sh --boot /path/to/official-boot.img --mode single --output local/pmos-singleboot.img
 
-# 3. Wrap any boot.img into a TWRP-flashable ZIP
+# Wrap any boot.img into a TWRP-flashable ZIP
 bash scripts/build-twrp-zip.sh local/pmos-singleboot.img local/poco-f1-pmos-single-twrp.zip
 ```
 
 ## Repository layout
 - `dashboard/src/poco_display.c` — DRM touchscreen + web dashboard, soft DT2W, `50–66%` bypass charge limit, NetworkManager Wi-Fi, Fastboot & Power Off
-- `selector/menu_pmos.c` & `selector/pmos-dualboot-hook.sh` — native `7.1` 2-option DRM boot menu & hook
+- `selector/menu_pmos.c` & `selector/pmos-dualboot-hook.sh` — native `7.1` 2-option DRM boot menu & initramfs hook
 - `scripts/setup-pmos.sh` — one-shot post-install script (single or dual boot)
 - `scripts/build-pmos-boot-img.sh` — builds logo-free `single` or `dualboot` `boot.img`
 - `scripts/build-twrp-zip.sh` — wraps any `boot.img` into a verified TWRP-flashable ZIP
