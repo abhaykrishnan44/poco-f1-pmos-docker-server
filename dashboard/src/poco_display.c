@@ -226,8 +226,18 @@ static int uses_soft_dt2w(void) {
            access("/sys/bus/i2c/drivers/NVT-ts", F_OK) != 0;
 }
 
+static const char *detect_backlight_dir(void) {
+    return (access("/sys/class/backlight/backlight/brightness", F_OK) == 0)
+        ? "/sys/class/backlight/backlight"
+        : "/sys/class/backlight/panel0-backlight";
+}
+
 static void set_display(struct drm_state *st, int on) {
     if (!st->fb_map || !st->backbuf) return;
+    const char *bl_dir = detect_backlight_dir();
+    char bl_pow[96], bl_bri[96];
+    snprintf(bl_pow, sizeof(bl_pow), "%s/bl_power", bl_dir);
+    snprintf(bl_bri, sizeof(bl_bri), "%s/brightness", bl_dir);
     if (on) {
         present_fb(st);
         if (drmModeSetCrtc(st->fd, st->crtc_id, st->fb_id, 0, 0,
@@ -237,12 +247,7 @@ static void set_display(struct drm_state *st, int on) {
         if (st->dpms_prop_id) {
             drmModeConnectorSetProperty(st->fd, st->conn_id, st->dpms_prop_id, DRM_MODE_DPMS_ON);
         }
-        const char *bl_dir = (access("/sys/class/backlight/backlight/brightness", F_OK) == 0)
-            ? "/sys/class/backlight/backlight"
-            : "/sys/class/backlight/panel0-backlight";
-        char bl_pow[96], bl_bri[96], bl_max[96], mbuf[32], val[32];
-        snprintf(bl_pow, sizeof(bl_pow), "%s/bl_power", bl_dir);
-        snprintf(bl_bri, sizeof(bl_bri), "%s/brightness", bl_dir);
+        char bl_max[96], mbuf[32], val[32];
         snprintf(bl_max, sizeof(bl_max), "%s/max_brightness", bl_dir);
         int max_b = (read_sysfs_str(bl_max, mbuf, sizeof(mbuf)) == 0 && atoi(mbuf) > 0) ? atoi(mbuf) : 255;
         int target_b = (max_b > 255) ? (max_b / 2) : 180;
@@ -258,12 +263,6 @@ static void set_display(struct drm_state *st, int on) {
             }
         }
     } else {
-        const char *bl_dir = (access("/sys/class/backlight/backlight/brightness", F_OK) == 0)
-            ? "/sys/class/backlight/backlight"
-            : "/sys/class/backlight/panel0-backlight";
-        char bl_pow[96], bl_bri[96];
-        snprintf(bl_pow, sizeof(bl_pow), "%s/bl_power", bl_dir);
-        snprintf(bl_bri, sizeof(bl_bri), "%s/brightness", bl_dir);
         write_sysfs(bl_bri, "0");
         write_sysfs(bl_pow, "4");
         if (uses_soft_dt2w()) {
@@ -767,12 +766,36 @@ static void read_iface_ipv4(const char *ifname, char *out, size_t out_sz) {
 #define CHG_LIMIT_MIN 50
 #define CHG_LIMIT_MAX 66
 
+static int uses_nm(void) {
+    return access("/usr/bin/nmcli", X_OK) == 0 && access("/run/NetworkManager", F_OK) == 0;
+}
+
+static int run_argv_quiet(char *const argv[]) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    if (pid < 0) return -1;
+    int st = 0;
+    if (waitpid(pid, &st, 0) < 0) return -1;
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
+}
+
 static void read_connected_ssid_once(char *out, size_t out_sz) {
     out[0] = '\0';
     int pfd[2];
     if (pipe(pfd) < 0) return;
     fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
     fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
+    int nm = uses_nm();
     pid_t pid = fork();
     if (pid == 0) {
         close(pfd[0]);
@@ -783,12 +806,16 @@ static void read_connected_ssid_once(char *out, size_t out_sz) {
             if (devnull > 2) close(devnull);
         }
         close(pfd[1]);
-        execl("/sbin/wpa_cli", "wpa_cli", "-i", "wlan0", "status", NULL);
+        if (nm) {
+            execl("/usr/sbin/iw", "iw", "dev", "wlan0", "link", NULL);
+        } else {
+            execl("/sbin/wpa_cli", "wpa_cli", "-i", "wlan0", "status", NULL);
+        }
         _exit(1);
     }
     close(pfd[1]);
     if (pid > 0) {
-        char buf[512] = {0};
+        char buf[1024] = {0};
         size_t tot = 0;
         while (tot < sizeof(buf) - 1) {
             ssize_t r = read(pfd[0], buf + tot, sizeof(buf) - 1 - tot);
@@ -801,7 +828,12 @@ static void read_connected_ssid_once(char *out, size_t out_sz) {
         while (line && *line) {
             char *nl = strchr(line, '\n');
             if (nl) *nl = '\0';
-            if (strncmp(line, "ssid=", 5) == 0 && line[5] != '\0') {
+            while (nm && (*line == ' ' || *line == '\t')) line++;
+            if (nm && strncmp(line, "SSID: ", 6) == 0 && line[6] != '\0') {
+                snprintf(out, out_sz, "%s", line + 6);
+                return;
+            }
+            if (!nm && strncmp(line, "ssid=", 5) == 0 && line[5] != '\0') {
                 snprintf(out, out_sz, "%s", line + 5);
                 return;
             }
@@ -810,6 +842,12 @@ static void read_connected_ssid_once(char *out, size_t out_sz) {
     } else {
         close(pfd[0]);
     }
+}
+
+static const char *usb0_ip_or_default(char *buf, size_t sz) {
+    read_iface_ipv4("usb0", buf, sz);
+    if (buf[0] == '\0') snprintf(buf, sz, "172.16.42.1");
+    return buf;
 }
 
 static void enforce_charge_limit(struct app_state *app) {
@@ -826,8 +864,13 @@ static void enforce_charge_limit(struct app_state *app) {
         app->charge_limited = 0;
         app->charging_to_max = 1;
     }
-    /* Cap USB input at 100 mA while limited so USB stays online while battery coasts down. */
-    write_sysfs(imax_path, app->charge_limited ? "100000" : "1500000");
+    /* Cap USB input at 100 mA while limited so USB stays online while battery coasts down.
+     * Only write sysfs when the current value differs to avoid unnecessary PMIC churn. */
+    const char *target = app->charge_limited ? "100000" : "1500000";
+    char cur[32];
+    if (read_sysfs_str(imax_path, cur, sizeof(cur)) != 0 || strcmp(cur, target) != 0) {
+        write_sysfs(imax_path, target);
+    }
     app->bat_slate = app->charge_limited ? 1 : 0;
     app->bat_full_cap = CHG_LIMIT_MAX;
     app->bat_rechg = CHG_LIMIT_MIN;
@@ -1441,18 +1484,13 @@ static void do_disconnect(struct app_state *app) {
     kill_pidfile("/run/udhcpc_wlan0.pid");
     kill_pidfile("/run/wpa_supplicant_wlan0.pid");
 
-    pid_t pid = fork();
-    if (pid == 0) {
-        int devnull = open("/dev/null", O_RDWR);
-        if (devnull >= 0) {
-            dup2(devnull, STDOUT_FILENO);
-            dup2(devnull, STDERR_FILENO);
-            close(devnull);
-        }
-        execl("/sbin/ip", "ip", "-4", "addr", "flush", "dev", "wlan0", NULL);
-        _exit(1);
+    if (uses_nm()) {
+        char *const args[] = { "/usr/bin/nmcli", "device", "disconnect", "wlan0", NULL };
+        run_argv_quiet(args);
+    } else {
+        char *const args[] = { "/sbin/ip", "-4", "addr", "flush", "dev", "wlan0", NULL };
+        run_argv_quiet(args);
     }
-    if (pid > 0) waitpid(pid, NULL, 0);
 
     app->is_connected = 0;
     app->wlan_associated = 0;
@@ -1490,7 +1528,12 @@ static int set_wifi_radio(struct app_state *app, int enable, int check_gw) {
         FILE *f = fopen(WIFI_DISABLED_FLAG, "w");
         if (f) { fputs("1\n", f); fclose(f); }
         do_disconnect(app);
-        run_sh_wait("/sbin/ip link set wlan0 down 2>/dev/null || true");
+        if (uses_nm()) {
+            char *const args[] = { "/usr/bin/nmcli", "radio", "wifi", "off", NULL };
+            run_argv_quiet(args);
+        } else {
+            run_sh_wait("/sbin/ip link set wlan0 down 2>/dev/null || true");
+        }
         if (alpine_usb) {
             apply_usb_failover(app, 1);
             snprintf(app->status_line, sizeof(app->status_line),
@@ -1510,7 +1553,12 @@ static int set_wifi_radio(struct app_state *app, int enable, int check_gw) {
         unlink(WIFI_DISABLED_FLAG);
         app->wifi_disabled = 0;
         app->user_disconnected = 0;
-        run_sh_wait("/sbin/ip link set wlan0 up 2>/dev/null || true");
+        if (uses_nm()) {
+            char *const args[] = { "/usr/bin/nmcli", "radio", "wifi", "on", NULL };
+            run_argv_quiet(args);
+        } else {
+            run_sh_wait("/sbin/ip link set wlan0 up 2>/dev/null || true");
+        }
         snprintf(app->status_line, sizeof(app->status_line), "Turning Wi-Fi ON...");
         snprintf(app->cmd_status, sizeof(app->cmd_status), "OK Turning Wi-Fi ON...");
         app->dirty = 1;
@@ -1850,6 +1898,93 @@ static void save_wifi_profile(const char *ssid, const char *psk_hex) {
     }
 }
 
+static void run_nm_connect(int out_fd, int save_last, const char *ssid_copy,
+                           const char *psk_secret, const char *psk_hex) {
+    /* Ensure any legacy standalone wpa_supplicant isn't fighting NetworkManager */
+    kill_pidfile("/run/udhcpc_wlan0.pid");
+    kill_pidfile("/run/wpa_supplicant_wlan0.pid");
+
+    char *const radio_on[] = { "/usr/bin/nmcli", "radio", "wifi", "on", NULL };
+    run_argv_quiet(radio_on);
+
+    int ok = -1;
+    if (ssid_copy && ssid_copy[0] != '\0') {
+        struct saved_wifi prev[MAX_SAVED_WIFI];
+        int pn = load_saved_wifi(prev, MAX_SAVED_WIFI);
+
+        if (psk_secret && psk_secret[0] != '\0') {
+            char *const del_args[] = { "/usr/bin/nmcli", "con", "delete", (char *)ssid_copy, NULL };
+            run_argv_quiet(del_args);
+            char *const add_args[] = {
+                "/usr/bin/nmcli", "con", "add", "type", "wifi", "ifname", "wlan0",
+                "con-name", (char *)ssid_copy, "ssid", (char *)ssid_copy,
+                "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", (char *)psk_secret,
+                "connection.autoconnect", "yes", "connection.autoconnect-priority", "20", NULL
+            };
+            run_argv_quiet(add_args);
+            char *const up_args[] = { "/usr/bin/nmcli", "con", "up", (char *)ssid_copy, NULL };
+            ok = run_argv_quiet(up_args);
+        } else {
+            /* Saved profile or open network */
+            char *const up_args[] = { "/usr/bin/nmcli", "con", "up", (char *)ssid_copy, NULL };
+            ok = run_argv_quiet(up_args);
+            if (ok != 0) {
+                char *const add_args[] = {
+                    "/usr/bin/nmcli", "con", "add", "type", "wifi", "ifname", "wlan0",
+                    "con-name", (char *)ssid_copy, "ssid", (char *)ssid_copy,
+                    "connection.autoconnect", "yes", "connection.autoconnect-priority", "20", NULL
+                };
+                run_argv_quiet(add_args);
+                ok = run_argv_quiet(up_args);
+            }
+        }
+        if (ok == 0) {
+            char *const mod_cur[] = {
+                "/usr/bin/nmcli", "con", "modify", (char *)ssid_copy,
+                "connection.autoconnect", "yes", "connection.autoconnect-priority", "20", NULL
+            };
+            run_argv_quiet(mod_cur);
+            /* Demote previous top saved SSID to priority 10 so last 2 auto-connect in order */
+            for (int i = 0; i < pn; i++) {
+                if (strcmp(prev[i].ssid, ssid_copy) != 0) {
+                    char *const mod_prev[] = {
+                        "/usr/bin/nmcli", "con", "modify", prev[i].ssid,
+                        "connection.autoconnect", "yes", "connection.autoconnect-priority", "10", NULL
+                    };
+                    run_argv_quiet(mod_prev);
+                    break;
+                }
+            }
+        }
+    } else {
+        char *const rescan[] = { "/usr/bin/nmcli", "dev", "wifi", "rescan", NULL };
+        run_argv_quiet(rescan);
+        usleep(1500000);
+        char *const conn_args[] = { "/usr/bin/nmcli", "device", "connect", "wlan0", NULL };
+        ok = run_argv_quiet(conn_args);
+    }
+
+    char ip[32] = {0}, actual_ssid[MAX_SSID] = {0};
+    for (int i = 0; i < 20; i++) {
+        read_iface_ipv4("wlan0", ip, sizeof(ip));
+        if (ip[0] != '\0') break;
+        usleep(500000);
+    }
+    read_connected_ssid_once(actual_ssid, sizeof(actual_ssid));
+    if (ip[0] != '\0' && actual_ssid[0] != '\0') {
+        if (save_last) {
+            save_wifi_profile(actual_ssid, psk_hex);
+        }
+        dprintf(out_fd, "OK %s\t%s\n", ip, actual_ssid);
+    } else if (ok != 0) {
+        dprintf(out_fd, "ERR Connect failed (NetworkManager)\n");
+    } else {
+        dprintf(out_fd, "ERR Connected (no DHCP IP)\n");
+    }
+    close(out_fd);
+    _exit(0);
+}
+
 static void run_wpa_and_dhcp(int out_fd, int wait_wlan0, int save_last,
                              const char *ssid_copy, const char *psk_hex) {
     int devnull = open("/dev/null", O_RDWR);
@@ -2064,6 +2199,11 @@ static void start_connect(struct app_state *app) {
             }
         }
 
+        if (uses_nm()) {
+            const char *secret = pass_copy[0] ? pass_copy : (have_saved_psk ? saved_psk : "");
+            run_nm_connect(pfd[1], 1, ssid_copy, secret, psk_hex);
+        }
+
         struct saved_wifi single;
         memset(&single, 0, sizeof(single));
         snprintf(single.ssid, sizeof(single.ssid), "%s", ssid_copy);
@@ -2101,19 +2241,22 @@ static void start_autoconnect(struct app_state *app) {
 
     struct saved_wifi saved[MAX_SAVED_WIFI];
     int sn = load_saved_wifi(saved, MAX_SAVED_WIFI);
-    if (sn <= 0) return;
+    int nm = uses_nm();
+    if (!nm && sn <= 0) return;
 
     /* Silently ensure legacy wifi_last.conf is migrated once */
-    if (access(WIFI_SAVED_CONF, F_OK) != 0) {
+    if (sn > 0 && access(WIFI_SAVED_CONF, F_OK) != 0) {
         if (write_wpa_conf_list(WIFI_SAVED_CONF, saved, sn, 1) == 0) {
             unlink(WIFI_LEGACY_CONF);
             unlink(WIFI_LEGACY_SSID);
         }
     }
 
-    snprintf(app->connecting_ssid, sizeof(app->connecting_ssid), "%s", saved[0].ssid);
-    if (app->selected_ssid[0] == '\0') {
-        snprintf(app->selected_ssid, sizeof(app->selected_ssid), "%s", saved[0].ssid);
+    if (sn > 0) {
+        snprintf(app->connecting_ssid, sizeof(app->connecting_ssid), "%s", saved[0].ssid);
+        if (app->selected_ssid[0] == '\0') {
+            snprintf(app->selected_ssid, sizeof(app->selected_ssid), "%s", saved[0].ssid);
+        }
     }
 
     int pfd[2];
@@ -2126,6 +2269,9 @@ static void start_autoconnect(struct app_state *app) {
         close(pfd[0]);
         if (app->web_listen_fd >= 0) close(app->web_listen_fd);
         if (app->web_alt_fd >= 0) close(app->web_alt_fd);
+        if (nm) {
+            run_nm_connect(pfd[1], 0, "", "", "");
+        }
         if (write_wpa_conf_list("/run/wpa_supplicant_wlan0.conf", saved, sn, 0) < 0) {
             dprintf(pfd[1], "ERR Failed writing Wi-Fi config\n");
             close(pfd[1]);
@@ -2364,9 +2510,11 @@ static void render_page_overview(struct app_state *app) {
     draw_text_clipped(st, 62, 252, l1, 3,
                       (app->is_connected || app->usb_failover) ? COL_GREEN : COL_TEXT, 956);
 
-    char l2[128];
-    snprintf(l2, sizeof(l2), "wlan0: %s  |  usb0: 10.42.0.2 (%s)",
+    char l2[128], usb_ip[32];
+    usb0_ip_or_default(usb_ip, sizeof(usb_ip));
+    snprintf(l2, sizeof(l2), "wlan0: %s  |  usb0: %s (%s)",
              app->wlan_ip[0] ? app->wlan_ip : (app->wifi_disabled ? "OFF" : "no IP"),
+             usb_ip,
              app->usb_carrier ? "UP" : "NO LINK");
     draw_text_clipped(st, 62, 304, l2, 3, COL_MUTED, 956);
 
@@ -2520,8 +2668,8 @@ static void render_page_stats(struct app_state *app) {
              CHG_LIMIT_MIN, CHG_LIMIT_MAX);
     draw_text_clipped(st, 62, 400, line, 3, COL_TEXT, 956);
 
-    snprintf(line, sizeof(line), "Sysfs: slate=%d  full_cap=%d  rechg=%d  siop=%d",
-             app->bat_slate, app->bat_full_cap, app->bat_rechg, app->bat_siop);
+    snprintf(line, sizeof(line), "Limit: %s  |  Cap=%d%%  Resume=%d%%",
+             app->bat_slate ? "ON" : "OFF", app->bat_full_cap, app->bat_rechg);
     draw_text_clipped(st, 62, 442, line, 3, COL_MUTED, 956);
 
     snprintf(line, sizeof(line), "Charge control: %s",
@@ -2585,18 +2733,21 @@ static void render_page_stats(struct app_state *app) {
              app->fs_run_used, app->fs_run_tot);
     draw_text_clipped(st, 62, 1078, line, 3, COL_MUTED, 956);
 
+    char usb_ip[32], usb_lbl[48];
+    usb0_ip_or_default(usb_ip, sizeof(usb_ip));
+    snprintf(usb_lbl, sizeof(usb_lbl), "%s UP", usb_ip);
     snprintf(line, sizeof(line), "Net: %s  |  usb0: %s",
              app->is_connected ? app->connected_ssid
                                : (app->usb_failover ? "USB LAN (Wi-Fi OFF)" : (app->wifi_disabled ? "Wi-Fi OFF" : "Disconnected")),
-             app->usb_carrier ? "10.42.0.2 UP" : "NO CARRIER");
+             app->usb_carrier ? usb_lbl : "NO CARRIER");
     draw_text_clipped(st, 62, 1120, line, 3,
                       (app->is_connected || app->usb_failover) ? COL_GREEN : COL_AMBER, 956);
 
     const char *lan_ip = effective_lan_ip(app);
     if (lan_ip[0]) {
-        snprintf(line, sizeof(line), "Web UI: http://%s  |  http://10.42.0.2", lan_ip);
+        snprintf(line, sizeof(line), "Web UI: http://%s  |  http://%s", lan_ip, usb_ip);
     } else {
-        snprintf(line, sizeof(line), "Web UI: http://10.42.0.2  |  NetPulse :3000");
+        snprintf(line, sizeof(line), "Web UI: http://%s", usb_ip);
     }
     draw_text_clipped(st, 62, 1162, line, 3, COL_TEXT, 956);
 
@@ -2828,12 +2979,14 @@ static void render_page_containers(struct app_state *app) {
 
         if (c->host_port > 0) {
             const char *lip = effective_lan_ip(app);
+            char uip[32];
+            usb0_ip_or_default(uip, sizeof(uip));
             if (lip[0]) {
-                snprintf(line, sizeof(line), "LAN: http://%s:%d  |  USB: http://10.42.0.2:%d",
-                         lip, c->host_port, c->host_port);
+                snprintf(line, sizeof(line), "LAN: http://%s:%d  |  USB: http://%s:%d",
+                         lip, c->host_port, uip, c->host_port);
             } else {
-                snprintf(line, sizeof(line), "USB: http://10.42.0.2:%d  |  LAN: connect Wi-Fi",
-                         c->host_port);
+                snprintf(line, sizeof(line), "USB: http://%s:%d  |  LAN: connect Wi-Fi",
+                         uip, c->host_port);
             }
             draw_text_clipped(st, cr.x + 26, cr.y + 244, line, 3,
                               (is_run && c->port_up) ? COL_GREEN : COL_MUTED, 956);
@@ -3437,7 +3590,10 @@ static void build_state_json(struct app_state *app, struct strbuf *sb) {
     sb_json_str(sb, app->connected_ssid);
     sb_cstr(sb, ",\"ip\":"); sb_json_str(sb, app->wlan_ip);
     sb_cstr(sb, ",\"lan_ip\":"); sb_json_str(sb, effective_lan_ip(app));
-    sb_cstr(sb, ",\"usb_ip\":\"10.42.0.2\",\"saved\":[");
+    char usb_ip[32];
+    usb0_ip_or_default(usb_ip, sizeof(usb_ip));
+    sb_cstr(sb, ",\"usb_ip\":"); sb_json_str(sb, usb_ip);
+    sb_cstr(sb, ",\"saved\":[");
     for (int i = 0; i < sn; i++) {
         if (i > 0) sb_cstr(sb, ",");
         sb_json_str(sb, saved[i].ssid);
@@ -3591,7 +3747,7 @@ static const char WEB_HTML[] =
 "<div id='loginLinks' style='display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px'></div></div>"
 "<div id='appBox' style='display:none'>"
 "<div class='hdr'><div class='title'><h1>POCO F1 Linux Dashboard</h1>"
-"<small id='sub'>10.42.0.2 | POCO F1</small></div>"
+"<small id='sub'>POCO F1</small></div>"
 "<div class='badges'><span id='batp' class='pill'>BAT --%</span>"
 "<span id='wifip' class='pill'>OFFLINE</span>"
 "<button id='scrbtn' onclick='act(\"screen_toggle\")'>Screen</button>"
@@ -3631,8 +3787,8 @@ static const char WEB_HTML[] =
 "function showLogin(msg){authed=false;document.getElementById('appBox').style.display='none';document.getElementById('loginBox').style.display='block';if(msg!=null)document.getElementById('lerr').textContent=msg;loadPubServices();}"
 "async function loadPubServices(){const el=document.getElementById('loginLinks');if(!el)return;"
 "try{const r=await fetch('/api/services');if(!r.ok)return;const j=await r.json();"
-"const lan=j.lan_ip||(location.hostname&&location.hostname!=='10.42.0.2'?location.hostname:'');"
-"const host=lan||location.hostname||'10.42.0.2';"
+"const lan=j.lan_ip||(location.hostname&&location.hostname!=='172.16.42.1'&&location.hostname!=='10.42.0.2'?location.hostname:'');"
+"const host=lan||location.hostname||'172.16.42.1';"
 "const sv=(j.svcs&&j.svcs.length)?j.svcs:[];"
 "if(!sv.length&&!authed){setTimeout(loadPubServices,1200);return;}"
 "el.innerHTML=sv.map(s=>{const n=s.name==='homeassistant'?'Home Assistant':(s.name==='netpulse'?'NetPulse':s.name);"
@@ -3687,7 +3843,7 @@ static const char WEB_HTML[] =
 "`<div class='card'><h2>WI-FI & USB NETWORK</h2><div class='kv'>"
 "<div><b>Wi-Fi Status:</b> ${d.wifi.connected?('Connected ('+esc(d.wifi.ssid)+')'):(d.wifi.disabled?(d.wifi.failover?'OFF (USB LAN Active)':'OFF'):'Disconnected')}</div>"
 "<div><b>LAN IP (${d.wifi.connected?'wlan0':'usb0'}):</b> ${esc(d.wifi.lan_ip||(d.wifi.connected?d.wifi.ip:'no IP'))}</div>"
-"<div><b>usb0 Link:</b> <span class='${d.wifi.usb_carrier?'grn-t':'amb-t'}'>${d.wifi.usb_carrier?'UP · 10.42.0.2 → 10.42.0.1':'NO CARRIER (charge-only or unplugged)'}</span></div>"
+"<div><b>usb0 Link:</b> <span class='${d.wifi.usb_carrier?'grn-t':'amb-t'}'>${d.wifi.usb_carrier?('UP · '+esc(d.wifi.usb_ip||'usb0')):'NO CARRIER (charge-only or unplugged)'}</span></div>"
 "<div><b>Saved (last 2):</b> ${esc((d.wifi.saved||[]).join(', ')||'none')}</div>"
 "</div><div class='mut' style='margin-top:8px'>${esc(d.status_line)}</div>"
 "<div class='row'><button class='blu' onclick='act(\"wifi_scan\")' ${d.scan_busy||d.wifi.disabled?'disabled':''}>${d.scan_busy?'Scanning...':'Search Wi-Fi'}</button>"
@@ -3709,7 +3865,7 @@ static const char WEB_HTML[] =
 "<div><b>Voltage / Current:</b> ${b.mv} mV | ${b.ma} mA (avg ${b.avg_ma} mA)</div>"
 "<div><b>Temp / USB:</b> ${b.temp_c.toFixed(1)} °C | USB ${b.usb_online?'ONLINE':'OFFLINE'}</div>"
 "<div><b>Window:</b> ${b.min}-${b.max}%</div>"
-"<div><b>Sysfs:</b> slate=${b.slate} full_cap=${b.full_cap} rechg=${b.rechg} siop=${b.siop}</div></div></div>"
+"<div><b>Charge limit:</b> ${b.slate?'ON (100mA bypass)':'OFF (charging)'} | ${b.min}-${b.max}%</div></div></div>"
 "<div class='card'><h2>SYSTEM & HARDWARE</h2><div class='kv'>"
 "<div><b>Host / Kernel:</b> ${esc(s.host)} / ${esc(s.kernel)}</div>"
 "<div><b>Time:</b> ${esc(s.time)}</div>"
@@ -3725,7 +3881,7 @@ static const char WEB_HTML[] =
 "<div><b>Boot /var/lib/poco:</b> ${s.fs_cache_used} / ${s.fs_cache_tot} MB</div>"
 "<div><b>RAM /run tmpfs:</b> ${s.fs_run_used} / ${s.fs_run_tot} MB</div>"
 "<div><b>Network Mode:</b> ${d.wifi.connected?('Wi-Fi wlan0 ('+esc(d.wifi.ssid)+' '+esc(d.wifi.ip)+')'):(d.wifi.failover?('USB LAN ('+esc(d.wifi.lan_ip)+' via usb0)'):(d.wifi.disabled?'Wi-Fi OFF':'Disconnected'))}</div>"
-"<div><b>USB NCM (usb0):</b> 10.42.0.2 (${d.wifi.usb_carrier?'LINK UP':'NO CARRIER'})</div>"
+"<div><b>USB (usb0):</b> ${esc(d.wifi.usb_ip||'usb0')} (${d.wifi.usb_carrier?'LINK UP':'NO CARRIER'})</div>"
 "<div><b>Services:</b> HA :8123 (${d.ha.port_up?'UP':'DOWN'}) | NetPulse <a class='btn blu' style='padding:2px 8px;font-size:12px' href='http://${esc(d.wifi.lan_ip||d.wifi.ip||location.hostname||'192.168.1.5')}:3000' target='_blank'>:3000</a> | Web :80</div></div></div>"
 "<div class='card'><h2>THERMAL SENSORS (${(s.therms||[]).length})</h2><div class='kv'>"
 "${(s.therms||[]).map(t=>`<div><b>${esc(t.name)}:</b> <span class='${t.c>=60?'red-t':(t.c>=45?'amb-t':'grn-t')}'>${t.c.toFixed(1)} °C</span></div>`).join('')||'<div class=mut>No sensors</div>'}"
@@ -3759,7 +3915,7 @@ static const char WEB_HTML[] =
 "const hdr=run?(c.port?(c.port_up?`${up} ONLINE (:${c.port})`:`${up} STARTING (:${c.port})`):`${up} RUNNING`):`${up} STOPPED`;"
 "const lanHost=d.wifi.lan_ip||d.wifi.ip||'192.168.1.5';"
 "const lanUrl=c.port?('http://'+lanHost+':'+c.port):'';"
-"const usbUrl=(c.port&&location.hostname==='10.42.0.2')?('http://10.42.0.2:'+c.port):'';"
+"const usbUrl=(c.port&&d.wifi.usb_ip&&location.hostname===d.wifi.usb_ip)?('http://'+d.wifi.usb_ip+':'+c.port):'';"
 "let cfg='';"
 "if(c.name==='homeassistant')cfg=`<div><b>Config (/var/lib/poco/homeassistant):</b> ${esc(h.cfg_size||'-')}</div>`;"
 "else if(c.name==='netpulse')cfg=`<div><b>Data (/var/lib/poco/netpulse):</b> OpenWrt Monitor</div>`;"
@@ -4526,7 +4682,8 @@ int main(int argc, char **argv) {
 
     if (access(WIFI_DISABLED_FLAG, F_OK) == 0) {
         int usb_ready = 0;
-        for (int i = 0; i < 6; i++) {
+        int alpine_usb = is_alpine_usb_subnet();
+        for (int i = 0; alpine_usb && i < 6; i++) {
             if (read_usb0_carrier() &&
                 run_sh_wait("ping -c 1 -W 1 -I usb0 10.42.0.1 >/dev/null 2>&1") == 0) {
                 usb_ready = 1;

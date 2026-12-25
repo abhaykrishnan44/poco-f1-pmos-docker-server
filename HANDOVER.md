@@ -21,17 +21,23 @@
 - **Docker & networking:**
   - `docker 29.10.2`, `containerd`, `overlayfs`, `systemd` cgroup driver, **`CgroupVersion=2`**, **zero warnings**.
   - `nftables` (`1.1.7-r1`) + `nftables-systemd` installed and **enabled**; `/etc/nftables.d/51_docker.nft` loads on every boot.
-  - Wi-Fi (`wlan0`, native `ath10k`) auto-connects via NetworkManager; bridge container `ping 1.1.1.1` verified cold-boot: **2/2 received, 0% loss (`33.1–37.6 ms`)**.
+  - Wi-Fi (`wlan0`, native `ath10k`) managed exclusively by **NetworkManager** (both `poco_display` and CLI use `nmcli`, preventing dual `wpa_supplicant` conflicts).
+  - Stable deterministic MAC (`02:00:f0:45:17:9e` via `bootmac@wlan.service`) locked by `/etc/NetworkManager/conf.d/10-poco-stable-mac.conf` (`wifi.scan-rand-mac-address=no`, `wifi.cloned-mac-address=preserve`).
+  - Last 2 SSIDs auto-connect with priority order (`Villa-21_iot` priority `20`, `Test` priority `10`), synced between NetworkManager and `/var/lib/poco/wifi_saved.conf`. Verified `-36 dBm` link (`1.1–5.1 ms` gateway, `17.3–20.5 ms` `1.1.1.1`, `0%` loss); bridge container `ping 1.1.1.1` verified cold-boot: **2/2 received, 0% loss (`33.1–37.6 ms`)**.
   - `poco_display`'s legacy Alpine `10.42.0.1` `apply_usb_failover()` is guarded by `is_alpine_usb_subnet()` so postmarketOS (`172.16.42.1/16`) never gets stray `lo` addresses or `usb0` `SNAT` rules.
 - **Dashboard (`poco_display`):**
-  - Deployed SHA-256: `65e2ae71f8f148bee5fe4fe7cded11b11cbd0beb6f4197e423eb7a0ff7d49e26` (`poco-display.service` enabled, `After=plymouth-quit.service`).
-  - Portable backlight (`/sys/class/backlight/backlight` scaled to `max_brightness / 2`) and battery (`qcom-battery` / `pmi8998-charger`).
+  - Deployed SHA-256: `f671514f8759f48eafc78530c76eb14372a493ba7804d809d3161f6c0d3fdb13` (`poco-display.service` enabled, `After=plymouth-quit.service`).
+  - Portable backlight (`detect_backlight_dir()`: `/sys/class/backlight/backlight` scaled to `max_brightness / 2`) and battery (`qcom-battery` / `pmi8998-charger`).
+  - Live `usb0` IP (`usb0_ip_or_default()`) used across touch UI, `/api/status`, and web UI (no hardcoded `10.42.0.2`).
+  - **50–66% bypass charge limit (`enforce_charge_limit()`):** caps `pmi8998-charger/current_max` to `100000` (`100 mA`) at `>= 66%` (USB stays `online=1` while battery gently coasts down) and restores `1500000` at `<= 50%`. Only writes sysfs when the current value differs.
   - **Software double-tap to wake** (`uses_soft_dt2w()`): mainline `novatek-nvt-ts` has no `gesture_enable`/`KEY_WAKEUP` and is devlinked to the DSI panel; screen-off clears the framebuffer and sets backlight `brightness=0`/`bl_power=4` while keeping CRTC/DSI alive so `/dev/input/event3` detects two taps within `500 ms` / `220 px`.
   - Power page buttons: **Reboot to Android** (`/usr/sbin/poco-reboot-android` → `/var/lib/poco/android_boot.img`), **Reboot**, **Reboot to Fastboot** (`LINUX_REBOOT_CMD_RESTART2`, `"bootloader"`), and **Power Off** (`sync; /sbin/poweroff`).
 - **Idle CPU, RAM & thermals:**
   - `/etc/modprobe.d/blacklist-fastrpc.conf` disables the failing `qcom,fastrpc` probe loop (`Assign memory protection call failed -22`).
-  - Idle CPU: **`98–99%` idle**, load average **`0.30`**.
+  - `poco-stop-slpi.service` disables recovery and stops `remoteproc3` (`slpi`) at boot, preventing the 40-second SLPI watchdog crash loop caused by missing `/dev/fastrpc-adsp` (skipped `hexagonrpcd-adsp-{sensorspd,rootpd}.service` disabled).
+  - Idle CPU: **`98–99%` idle**, load average **`0.30`** (and **`95%` idle** with Home Assistant + Kavita running).
   - Idle RAM (with Docker running): **`361 MiB` used / `4,860 MiB` available** (`5,542 MiB` total, `8,313 MiB` zram swap free).
+  - Verified containers: **Home Assistant** (`:8123`, `HTTP 200`, `462 MiB` RAM, `0.00%` idle CPU, outbound HTTPS `200`) and **Kavita** (`:5000`, `healthy`, `HTTP 200`, `584 MiB` RAM, `2.80%` CPU); `3.4–3.5 GiB` host RAM available with both running, `22.0G` free on `/`.
   - Thermals: **`~39–44 °C`**.
 - **Off-device backups (not in Git):**
   - Original SD personal data + boot images: `/Volumes/Macintosh_External/Backup_poco/SD` (`1.5G`, all 2,513 real files verified; `android_boot.img` `2a67f160...`).
