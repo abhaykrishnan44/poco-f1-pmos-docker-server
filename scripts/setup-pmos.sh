@@ -113,6 +113,28 @@ EOF
 
 mkdir -p /var/lib/poco /opt/docker
 chmod 700 /var/lib/poco
+
+cat > /usr/bin/poco-reboot-android << 'EOF'
+#!/bin/sh
+set -eu
+IMG=/var/lib/poco/android_boot.img
+SHA_FILE=/var/lib/poco/android_boot.sha256
+BOOT=/dev/disk/by-partlabel/boot
+[ -b "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
+[ -f "$IMG" ] || { echo "ERR $IMG missing"; exit 1; }
+[ -f "$SHA_FILE" ] || { echo "ERR $SHA_FILE missing"; exit 1; }
+[ -b "$BOOT" ] || { echo "ERR $BOOT missing"; exit 1; }
+EXPECTED=$(awk 'NF {print $1; exit}' "$SHA_FILE")
+[ "${#EXPECTED}" = 64 ] || { echo "ERR invalid checksum in $SHA_FILE"; exit 1; }
+[ "$(wc -c < "$IMG" | tr -d ' ')" = 67108864 ] || { echo "ERR invalid backup size"; exit 1; }
+[ "$(sha256sum "$IMG" | awk '{print $1}')" = "$EXPECTED" ] || { echo "ERR backup checksum mismatch"; exit 1; }
+dd if="$IMG" of="$BOOT" bs=1048576 conv=fsync && sync
+[ "$(sha256sum "$BOOT" | awk '{print $1}')" = "$EXPECTED" ] || { echo "ERR read-back mismatch"; exit 1; }
+sync
+/sbin/reboot
+EOF
+chmod 755 /usr/bin/poco-reboot-android
+
 systemctl daemon-reload
 systemctl enable --now poco-stop-slpi.service
 systemctl enable docker.service sshd.service NetworkManager.service

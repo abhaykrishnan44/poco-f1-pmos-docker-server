@@ -40,7 +40,7 @@ All release assets are **secret-free** (no SSH keys, no Wi-Fi passwords, no Andr
 - `poco-f1-pmos-installer-twrp.zip` — **all-in-one interactive TWRP installer** (Dual Boot + Single Boot, volume-button chooser, debloated Nura `v26.12` + `poco_display` included)
 - `poco-f1-pmos-dashboard-arm64` — standalone prebuilt `poco_display` binary (default login `admin` / `12345`)
 - `SHA256SUMS.txt` — checksums for every file
-- *(Older manual assets from `v2.1-pmos`: `poco-f1-nura-v26.12-debloated.zip`, `poco-f1-pmos-boot-single-logo-free.img`, `poco-f1-pmos-boot-single-twrp.zip`, `poco-f1-pmos-boot-menu-arm64`, `poco-f1-pmos-setup.sh`)*
+- *(Manual individual assets are available on the [`v2.1-pmos` release](https://github.com/abhaykrishnan44/poco-f1-postmarketos-dualboot/releases/tag/v2.1-pmos): `poco-f1-nura-v26.12-debloated.zip`, `poco-f1-pmos-boot-single-logo-free.img`, `poco-f1-pmos-boot-single-twrp.zip`, `poco-f1-pmos-boot-menu-arm64`, `poco-f1-pmos-setup.sh`)*
 
 ---
 
@@ -90,7 +90,7 @@ Best if you want a dedicated, always-on POCO F1 home server using internal stora
 
 ### After first boot (Option 1)
 - Connect Wi-Fi on the touchscreen **Wi-Fi** tab (or run `nmcli dev wifi connect "YOUR_WIFI" password "YOUR_PASS"`).
-- Open the web dashboard at `http://<phone-ip>/` (or `:8080`). Initial password is saved in `/var/lib/poco/initial-web-password`.
+- Open the web dashboard at `http://<phone-ip>/` (or `:8080`). Default login: **`admin` / `12345`** (change it under **Stats → Account** after first login).
 - To go back to Android later, flash an official Android ROM/boot image via Fastboot.
 
 ---
@@ -142,7 +142,7 @@ Best if you want to keep Android intact on internal storage and boot postmarketO
    sudo sync
    sudo umount /mnt/pmos_boot /mnt/pmos_root
    ```
-   *(If you use the boot menu's **Android** button or the dashboard's **Reboot to Android** button, update `EXPECTED=` in `selector/pmos-dualboot-hook.sh` and `/usr/sbin/poco-reboot-android` to match your own `android_boot.img` SHA-256!)*
+   *(Both the boot menu and `/usr/bin/poco-reboot-android` automatically read `/var/lib/poco/android_boot.sha256` when present — store your `android_boot.img` SHA-256 there with `sha256sum android_boot.img > /mnt/pmos_root/var/lib/poco/android_boot.sha256`!)*
 5. **Build the dual-boot menu `boot.img`** (clone this repo first):
    ```sh
    bash scripts/build-pmos-boot-img.sh \
@@ -164,7 +164,7 @@ Best if you want to keep Android intact on internal storage and boot postmarketO
   - **`Android` / `Volume Down`:** verifies and flashes `/var/lib/poco/android_boot.img`, then reboots into Android.
 - Connect via USB SSH (`ssh root@172.16.42.1`).
 - Connect Wi-Fi on the touchscreen **Wi-Fi** tab (auto-connects last 2 SSIDs via NetworkManager).
-- Open the web dashboard at `http://<phone-ip>/` or `:8080` (initial password generated in `/var/lib/poco/initial-web-password`).
+- Open the web dashboard at `http://<phone-ip>/` or `:8080` (default login: **`admin` / `12345`**; change it under **Stats → Account**).
 - Optional: run `docker run -d -p 9001:9001 --name portainer_agent --restart=always -v /var/run/docker.sock:/var/run/docker.sock -v /var/lib/docker/volumes:/var/lib/docker/volumes -v /:/host portainer/agent:latest` to manage it from Portainer.
 - **Returning from Android:** hold **Power + Volume Down** for Fastboot and flash `local/pmos-dualboot.img` (or update your Magisk re-arm script to re-arm `pmos-dualboot.img`).
 

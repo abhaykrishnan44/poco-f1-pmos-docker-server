@@ -49,7 +49,8 @@
 
 - **USB SSH:** `ssh root@172.16.42.1` (public-key auth, `PermitRootLogin prohibit-password`).
 - **Wi-Fi SSH:** `ssh root@<wlan0-ip>` (DHCP assigned by NetworkManager).
-- **Web dashboard:** `http://172.16.42.1/` (and `:8080`). Initial password is stored on device in `/var/lib/poco/initial-web-password` (treat as a secret).
+- **Web dashboard:** `http://192.168.1.6/` (static Wi-Fi IP, ports `80`/`8080` allowed by `/etc/nftables.d/52_poco_dash.nft`) and `http://172.16.42.1/` (USB). Fresh installs default to **`admin` / `12345`** (saved in `/var/lib/poco/initial-web-password`); change it in **Stats → Account**.
+- **Portainer Agent:** `https://192.168.1.6:9001` (`portainer_agent` container, `--restart=always`).
 
 ## Key commits on `main`
 

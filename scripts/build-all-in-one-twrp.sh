@@ -81,10 +81,10 @@ abort() {
 
 wait_vol_key() {
     while true; do
-        EV=\$(getevent -qlc 1 2>/dev/null | grep -E "KEY_VOLUME(UP|DOWN)[[:space:]]+DOWN" || true)
+        EV=\$(getevent -qlc 1 2>/dev/null || getevent -qc 1 2>/dev/null || true)
         case "\$EV" in
-            *KEY_VOLUMEUP*)   echo "up"; return 0 ;;
-            *KEY_VOLUMEDOWN*) echo "down"; return 0 ;;
+            *KEY_VOLUMEUP*DOWN*|*"0001 0073 00000001"*)   echo "up"; return 0 ;;
+            *KEY_VOLUMEDOWN*DOWN*|*"0001 0072 00000001"*) echo "down"; return 0 ;;
         esac
     done
 }
@@ -95,6 +95,38 @@ find_part() {
         [ -b "\$p" ] && { echo "\$p"; return 0; }
     done
     return 1
+}
+
+format_ext2() {
+    dev=\$1
+    if command -v mkfs.ext2 >/dev/null 2>&1; then
+        mkfs.ext2 -F -L pmOS_boot -U "\$BOOT_UUID" "\$dev" >/dev/null || abort "mkfs.ext2 failed"
+    elif command -v mke2fs >/dev/null 2>&1; then
+        mke2fs -t ext2 -F -L pmOS_boot -U "\$BOOT_UUID" "\$dev" >/dev/null || abort "mke2fs -t ext2 failed"
+    else
+        abort "Neither mkfs.ext2 nor mke2fs found in recovery"
+    fi
+}
+
+format_ext4() {
+    dev=\$1
+    if command -v mkfs.ext4 >/dev/null 2>&1; then
+        mkfs.ext4 -F -L pmOS_root -U "\$ROOT_UUID" "\$dev" >/dev/null || abort "mkfs.ext4 failed"
+    elif command -v mke2fs >/dev/null 2>&1; then
+        mke2fs -t ext4 -F -L pmOS_root -U "\$ROOT_UUID" "\$dev" >/dev/null || abort "mke2fs -t ext4 failed"
+    else
+        abort "Neither mkfs.ext4 nor mke2fs found in recovery"
+    fi
+}
+
+extract_tar_gz() {
+    member=\$1
+    dest=\$2
+    if tar --help 2>&1 | grep -q -- '--numeric-owner'; then
+        unzip -p "\$ZIPFILE" "\$member" | tar --numeric-owner -C "\$dest" -xzf - || abort "Failed extracting \$member"
+    else
+        unzip -p "\$ZIPFILE" "\$member" | tar -C "\$dest" -xzf - || abort "Failed extracting \$member"
+    fi
 }
 
 flash_verified_boot() {
@@ -126,8 +158,6 @@ case "\$DEV" in
 esac
 
 BOOTDEV=\$(find_part boot) || abort "boot partition not found"
-command -v mkfs.ext4 >/dev/null 2>&1 || command -v mke2fs >/dev/null 2>&1 || abort "mkfs.ext4/mke2fs missing in recovery"
-MKFS=\$(command -v mke2fs || command -v mkfs.ext4)
 
 ui_print "Select install mode using Volume buttons:"
 ui_print "  VOLUME UP   = Dual Boot (microSD card, keeps Android)"
@@ -144,9 +174,18 @@ if [ "\$CHOICE" = "up" ]; then
     ui_print "  VOLUME DOWN = Cancel (no changes)"
     [ "\$(wait_vol_key)" = "up" ] || abort "Cancelled by user."
 
-    ui_print "Backing up current Android boot image..."
-    dd if="\$BOOTDEV" of=/tmp/android_boot.img bs=1048576 || abort "Failed backing up boot"
-    AND_SHA=\$(sha256sum /tmp/android_boot.img | awk '{print \$1}')
+    ui_print "Checking current boot image..."
+    HAVE_AND_BACKUP=0
+    if dd if="\$BOOTDEV" bs=4096 count=1 2>/dev/null | tr '\000' '\n' | grep -q 'pmos_root_uuid='; then
+        ui_print "NOTE: boot already contains postmarketOS; skipping Android backup."
+    else
+        ui_print "Backing up current Android boot image..."
+        dd if="\$BOOTDEV" of=/tmp/android_boot.img bs=1048576 || abort "Failed backing up boot"
+        AND_SZ=\$(wc -c < /tmp/android_boot.img | tr -d ' ')
+        [ "\$AND_SZ" = 67108864 ] || abort "Unexpected boot partition size: \$AND_SZ bytes"
+        AND_SHA=\$(sha256sum /tmp/android_boot.img | awk '{print \$1}')
+        HAVE_AND_BACKUP=1
+    fi
 
     ui_print "Partitioning microSD card (512 MiB /boot + rest /)..."
     umount /external_sd /sdcard1 /dev/block/mmcblk0p* 2>/dev/null || true
@@ -168,23 +207,25 @@ if [ "\$CHOICE" = "up" ]; then
     P_ROOT=/dev/block/mmcblk0p2
 
     ui_print "Formatting microSD partitions..."
-    "\$MKFS" -t ext2 -F -L pmOS_boot -U "\$BOOT_UUID" "\$P_BOOT" >/dev/null || abort "mkfs.ext2 failed"
-    "\$MKFS" -t ext4 -F -L pmOS_root -U "\$ROOT_UUID" "\$P_ROOT" >/dev/null || abort "mkfs.ext4 failed"
+    format_ext2 "\$P_BOOT"
+    format_ext4 "\$P_ROOT"
 
     mkdir -p /tmp/pmos_boot /tmp/pmos_root
     mount "\$P_BOOT" /tmp/pmos_boot || abort "Failed mounting /boot"
     mount "\$P_ROOT" /tmp/pmos_root || abort "Failed mounting /"
 
     ui_print "Extracting postmarketOS /boot..."
-    unzip -p "\$ZIPFILE" boot.tar.gz | tar -C /tmp/pmos_boot -xzf - || abort "Failed extracting boot.tar.gz"
+    extract_tar_gz boot.tar.gz /tmp/pmos_boot
     ui_print "Extracting postmarketOS / (may take 1-2 min)..."
-    unzip -p "\$ZIPFILE" rootfs.tar.gz | tar --numeric-owner -C /tmp/pmos_root -xzf - || abort "Failed extracting rootfs.tar.gz"
+    extract_tar_gz rootfs.tar.gz /tmp/pmos_root
 
-    ui_print "Saving Android boot backup & checksum..."
-    mkdir -p /tmp/pmos_root/var/lib/poco
-    cp /tmp/android_boot.img /tmp/pmos_root/var/lib/poco/android_boot.img
-    echo "\$AND_SHA  android_boot.img" > /tmp/pmos_root/var/lib/poco/android_boot.sha256
-    rm -f /tmp/android_boot.img
+    if [ "\$HAVE_AND_BACKUP" = 1 ]; then
+        ui_print "Saving Android boot backup & checksum..."
+        mkdir -p /tmp/pmos_root/var/lib/poco
+        cp /tmp/android_boot.img /tmp/pmos_root/var/lib/poco/android_boot.img
+        echo "\$AND_SHA  android_boot.img" > /tmp/pmos_root/var/lib/poco/android_boot.sha256
+        rm -f /tmp/android_boot.img
+    fi
 
     sync
     umount /tmp/pmos_boot /tmp/pmos_root
@@ -204,17 +245,17 @@ else
 
     umount /data /cache "\$P_BOOT" "\$P_ROOT" 2>/dev/null || true
     ui_print "Formatting cache (/boot) and userdata (/)..."
-    "\$MKFS" -t ext2 -F -L pmOS_boot -U "\$BOOT_UUID" "\$P_BOOT" >/dev/null || abort "mkfs.ext2 failed"
-    "\$MKFS" -t ext4 -F -L pmOS_root -U "\$ROOT_UUID" "\$P_ROOT" >/dev/null || abort "mkfs.ext4 failed"
+    format_ext2 "\$P_BOOT"
+    format_ext4 "\$P_ROOT"
 
     mkdir -p /tmp/pmos_boot /tmp/pmos_root
     mount "\$P_BOOT" /tmp/pmos_boot || abort "Failed mounting /boot"
     mount "\$P_ROOT" /tmp/pmos_root || abort "Failed mounting /"
 
     ui_print "Extracting postmarketOS /boot..."
-    unzip -p "\$ZIPFILE" boot.tar.gz | tar -C /tmp/pmos_boot -xzf - || abort "Failed extracting boot.tar.gz"
+    extract_tar_gz boot.tar.gz /tmp/pmos_boot
     ui_print "Extracting postmarketOS / (may take 1-2 min)..."
-    unzip -p "\$ZIPFILE" rootfs.tar.gz | tar --numeric-owner -C /tmp/pmos_root -xzf - || abort "Failed extracting rootfs.tar.gz"
+    extract_tar_gz rootfs.tar.gz /tmp/pmos_root
 
     sync
     umount /tmp/pmos_boot /tmp/pmos_root
