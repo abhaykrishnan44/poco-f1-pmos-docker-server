@@ -5,17 +5,19 @@
 #   - Mode B: Dual boot (native ext2/ext4 SD card with Android 12)
 #
 # Run as root on the phone:
-#   sh setup-pmos.sh [--install-portainer-agent] [--debloat]
+#   sh setup-pmos.sh [--debloat] [--install-portainer] [--install-portainer-agent]
 set -eu
 
-INSTALL_PORTAINER=0
+INSTALL_PORTAINER_CE=0
+INSTALL_PORTAINER_AGENT=0
 DO_DEBLOAT=0
 for arg in "$@"; do
     case "$arg" in
-        --install-portainer-agent) INSTALL_PORTAINER=1 ;;
+        --install-portainer) INSTALL_PORTAINER_CE=1 ;;
+        --install-portainer-agent) INSTALL_PORTAINER_AGENT=1 ;;
         --debloat) DO_DEBLOAT=1 ;;
         -h|--help)
-            echo "Usage: sh $0 [--debloat] [--install-portainer-agent]"
+            echo "Usage: sh $0 [--debloat] [--install-portainer] [--install-portainer-agent]"
             exit 0
             ;;
         *)
@@ -160,7 +162,31 @@ EOF
     systemctl enable --now poco-display.service
 fi
 
-if [ "$INSTALL_PORTAINER" = 1 ]; then
+if [ "$INSTALL_PORTAINER_CE" = 1 ]; then
+    echo "[7/7] Starting Portainer CE on ports 9443 (HTTPS) and 9000 (HTTP)..."
+    cat > /etc/nftables.d/53_portainer.nft << 'EOF'
+#!/usr/sbin/nft -f
+table inet filter {
+	chain input {
+		iifname "wlan*" tcp dport { 9000, 9443 } accept comment "Allow Portainer CE over Wi-Fi"
+	}
+}
+EOF
+    command -v nft >/dev/null 2>&1 && nft -f /etc/nftables.d/53_portainer.nft 2>/dev/null || true
+    systemctl start docker.service
+    docker volume create portainer_data >/dev/null 2>&1 || true
+    docker rm -f portainer 2>/dev/null || true
+    docker run -d \
+        --name portainer \
+        --restart=always \
+        -p 9000:9000 \
+        -p 9443:9443 \
+        -v /var/run/docker.sock:/var/run/docker.sock \
+        -v portainer_data:/data \
+        portainer/portainer-ce:lts
+fi
+
+if [ "$INSTALL_PORTAINER_AGENT" = 1 ]; then
     echo "[7/7] Starting Portainer Agent on port 9001..."
     systemctl start docker.service
     docker rm -f portainer_agent 2>/dev/null || true
@@ -172,8 +198,10 @@ if [ "$INSTALL_PORTAINER" = 1 ]; then
         -v /var/lib/docker/volumes:/var/lib/docker/volumes \
         -v /:/host \
         portainer/agent:latest
-else
-    echo "[7/7] Done (skipped Portainer Agent; pass --install-portainer-agent to enable)."
+fi
+
+if [ "$INSTALL_PORTAINER_CE" = 0 ] && [ "$INSTALL_PORTAINER_AGENT" = 0 ]; then
+    echo "[7/7] Done (skipped Portainer; pass --install-portainer or --install-portainer-agent to enable)."
 fi
 
 echo "Setup complete. Reboot once so blacklist-fastrpc and stable MAC fully apply."

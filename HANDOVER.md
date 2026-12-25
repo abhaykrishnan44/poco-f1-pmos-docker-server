@@ -1,4 +1,6 @@
-# POCO F1 dual-boot handover
+# POCO F1 postmarketOS Docker Server handover
+
+> Repository: `abhaykrishnan44/poco-f1-pmos-docker-server` (renamed from `poco-f1-postmarketos-dualboot`).
 
 ## Current verified state (postmarketOS — active on `main`)
 
